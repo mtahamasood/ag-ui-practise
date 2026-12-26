@@ -1,0 +1,4 @@
+[submodule "vendor/ag-ui"]
+	path = vendor/ag-ui
+	url = https://github.com/ag-ui-protocol/ag-ui.git
+	shallow = true
