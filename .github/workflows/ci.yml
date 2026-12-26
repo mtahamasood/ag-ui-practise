@@ -1,0 +1,73 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      # One interpreter: the runner's own python3 (3.12) for the scripts, the hook and uv.
+      UV_PYTHON_PREFERENCE: only-system
+      UV_PYTHON_DOWNLOADS: never
+    steps:
+      # No submodules here: scripts/bootstrap.sh fetches the pinned one, shallow, as on a fresh
+      # clone. Full history of the lab itself, for the gitleaks range.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.7"
+      - name: Versions
+        run: |
+          git --version
+          python3 --version
+          uv --version
+      - name: Sync
+        run: |
+          uv sync --frozen
+          uv run --frozen python --version
+      - name: Bootstrap
+        run: scripts/bootstrap.sh
+      - name: Gate
+        env:
+          BRANCH: ${{ github.head_ref || github.ref_name }}
+        run: |
+          case "$BRANCH" in
+            solutions) export AGUI_LAB_EXERCISES=solved ;;
+            turn/*) export AGUI_LAB_EXERCISES=turn ;;
+          esac
+          timeout 600 scripts/gate.sh
+      - name: Gitleaks on the pushed range
+        env:
+          GITLEAKS_VERSION: "8.30.1"
+          GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb
+          EVENT: ${{ github.event_name }}
+          BEFORE: ${{ github.event.before }}
+          AFTER: ${{ github.sha }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          dir="$(mktemp -d "$RUNNER_TEMP/gitleaks.XXXXXX")"
+          archive="gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
+          curl -fsSL --retry 3 --max-time 120 -o "$dir/$archive" \
+            "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/$archive"
+          echo "$GITLEAKS_SHA256  $dir/$archive" | sha256sum -c -
+          tar -xzf "$dir/$archive" -C "$dir" gitleaks
+          if [ "$EVENT" = pull_request ]; then
+            range="$PR_BASE..$PR_HEAD"
+          elif [[ "$BEFORE" =~ [^0] ]] && git cat-file -e "$BEFORE^{commit}" 2>/dev/null; then
+            range="$BEFORE..$AFTER"
+          else
+            # A new ref, or the old tip is gone (force push): the whole history of this ref.
+            range="$AFTER"
+          fi
+          echo "scanning $range"
+          timeout 300 "$dir/gitleaks" git --redact --no-banner --log-opts="$range" .
