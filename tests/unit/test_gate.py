@@ -26,7 +26,7 @@ COMMANDS = [
     ("G5", "run --frozen python tools/check_citations.py"),
     ("G6", "run --frozen python tools/check_no_run_output.py"),
     ("G7", "run --frozen python tools/check_exercises.py"),
-    ("G8", "run --frozen python tools/check_claims.py --phases 00"),
+    ("G8", "run --frozen python tools/check_claims.py --phases 00,01"),
 ]
 
 

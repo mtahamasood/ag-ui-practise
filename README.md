@@ -9,12 +9,20 @@ You learn by writing pieces of the protocol yourself. Each phase of the lab ends
 
 ## Status
 
-Phase 0, the scaffold. There are no lessons yet. Lesson 01 comes with phase 1. What exists
-now is the set-up, the checks and one warm-up exercise.
+Phase 1, the wire. [Lesson 01](docs/lessons/01-the-wire.md) is ready, with a recorder, a
+trace viewer and two exercises (00, a warm-up, and 01). Later phases are in the
+[roadmap](specs/roadmap.md).
+
+## Start here
+
+1. Do the [set-up](#set-up).
+2. Do the warm-up, [exercise 00](exercises/00-warmup/README.md) (about 15 minutes).
+3. Read [lesson 01](docs/lessons/01-the-wire.md) and run its commands as you go.
+4. Do [exercise 01](exercises/01-wire/README.md).
 
 ## Set-up
 
-You need Linux or WSL, git, Python 3.12 or newer, and
+You need Linux or WSL, git, Python 3.12 to 3.14, and
 [uv](https://docs.astral.sh/uv/getting-started/installation/).
 
 ```bash
@@ -25,11 +33,34 @@ scripts/gate.sh
 ```
 
 - `scripts/bootstrap.sh` checks the tools above, fetches the pinned copy of AG-UI into
-  `vendor/ag-ui`, installs the pinned dev tools into the project's own environment, and
-  installs the repo's pre-push hook. If `core.hooksPath` is set, it warns you.
+  `vendor/ag-ui`, installs the pinned dev tools into the project's own environment
+  (`.venv`), installs AG-UI's starter server into a second one (`.venv-subject`) from the
+  starter's own lock file, and installs the repo's pre-push hook. If `core.hooksPath` is
+  set, it warns you.
 - `scripts/gate.sh` runs every check: lint, type check, tests, lessons, citations, run
   output, exercises and spec claims. It stops at the first failure and prints
   `gate: all green` when everything passes.
+
+## Record and read a trace
+
+The lab records what travels between an application and an agent. From the repo root:
+
+```bash
+scripts/record.sh hello
+```
+
+It runs the starter server, sends the request in `tests/fixtures/runs/hello.json` through a
+recording proxy, and prints two lines: the path of the trace and the command that reads it.
+The command looks like this, with your own folder name:
+
+```bash
+python3 -m tap.show runs/<time>-hello/trace.jsonl
+```
+
+`scripts/record.sh <fixture> [name] [--cut-after N]` takes `hello`, `frontend-tool`,
+`backend-tool`, `bad-input` or the path of a file of your own in the same shape. The viewer
+also has `--full`, `--raw`, `--real-ids` and `--explain`;
+`python3 -m tap.show --help` describes them. Traces stay in `runs/`, which git ignores.
 
 ## Your turn
 
@@ -56,10 +87,11 @@ Reference answers live only on the `solutions` branch. Look there only after you
 | Folder | What is in it |
 | --- | --- |
 | `exercises/` | Your turn: a task, a stub and tests in each folder |
-| `docs/` | The lesson template; lessons go in `docs/lessons/` |
-| `scripts/` | Bootstrap, gate, pre-push hook installer, Your turn runner |
+| `docs/` | Lessons, their walkthroughs (notes on each event) and the lesson template |
+| `tap/` | The recording proxy and the trace viewer |
+| `scripts/` | Bootstrap, gate, recorder, pre-push hook installer, Your turn runner |
 | `tools/` | The checks the gate runs |
-| `tests/` | Tests of the lab's own checks and scripts |
+| `tests/` | Tests of the lab's own code, and the run fixtures |
 | `specs/` | Purpose, decisions, stack, roadmap and phase specs |
 | `vendor/ag-ui/` | Upstream AG-UI at a pinned release, never modified |
 | `.github/` | The CI workflow, which runs the gate |

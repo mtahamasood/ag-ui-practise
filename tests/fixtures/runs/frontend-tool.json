@@ -1,0 +1,42 @@
+{
+  "runs": [
+    {
+      "path": "/agentic_chat",
+      "headers": {
+        "accept": "text/event-stream"
+      },
+      "body": {
+        "threadId": "thread-frontend-tool",
+        "runId": "run-frontend-tool",
+        "protocolVersion": "1.0",
+        "state": {},
+        "messages": [
+          {
+            "id": "msg-frontend-tool-1",
+            "role": "user",
+            "content": "tool"
+          }
+        ],
+        "tools": [
+          {
+            "name": "change_background",
+            "description": "Change the page background.",
+            "parameters": {
+              "type": "object",
+              "properties": {
+                "background": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "background"
+              ]
+            }
+          }
+        ],
+        "context": [],
+        "forwardedProps": {}
+      }
+    }
+  ]
+}
