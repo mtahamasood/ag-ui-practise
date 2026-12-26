@@ -132,7 +132,7 @@ Status: built and reviewed 2026-12-27; closing on CI
   - G4 skipped malformed run and expect blocks in silence.
   - G5 skipped malformed citations in silence.
   - A pull request from `turn/NN` or `solutions` into `main` passed with the answer in it.
-- **Gate time (C10):** GATE_TIME on the owner's machine, with other work running.
+- **Gate time (C10):** 38 s on the owner's machine, with other work running.
 
 Departures from this spec, decided by the controller under the owner's 2026-12-27 instruction
 to decide high-confidence, low-risk points and log them:
