@@ -16,6 +16,11 @@ import xml.etree.ElementTree as ET
 from pathlib import Path
 
 MODES = {"": "stub", "stub": "stub", "solved": "solved", "turn": "turn"}
+PASSED_ON_STUB = "passed against the stub"
+TURN_HINT = (
+    "hint: if you solved an exercise on a turn/NN branch, "
+    "run AGUI_LAB_EXERCISES=turn scripts/gate.sh there"
+)
 
 
 def outcome(case: ET.Element) -> tuple[str, str]:
@@ -58,7 +63,7 @@ def finding(mode: str, state: str, message: str) -> str | None:
     if mode == "solved":
         return None if state == "passed" else f"failed{detail}"
     if state == "passed":
-        return "passed against the stub"
+        return PASSED_ON_STUB
     if message == "NotImplementedError" or message.startswith("NotImplementedError:"):
         return None
     return f"failed, but not because the stub raised NotImplementedError{detail}"
@@ -98,11 +103,13 @@ def main(argv: list[str] | None = None) -> int:
 
     for line in findings:
         print(line)
+    if any(line.endswith(PASSED_ON_STUB) for line in findings):
+        print(TURN_HINT)
     if mode == "turn":
         return 0
     if findings:
         return 1
-    expected = "pass" if mode == "solved" else "fail against their stubs"
+    expected = "pass" if mode == "solved" else "fail against their stubs (expected on main)"
     print(f"check_exercises: {total} exercise tests {expected}")
     return 0
 

@@ -2,6 +2,16 @@
 
 About 15 minutes. No server and no network: you write one function.
 
+## Words used here
+
+- A **producer** is the agent side: it emits the event stream
+  (`vendor:docs/spec/1.0/index.mdx:49` "A **producer** is whatever emits the event stream").
+- A **consumer** is the application side: it reads it
+  (`vendor:docs/spec/1.0/index.mdx:51` "A **consumer** is whatever reads it").
+- A **thread** is a conversation; a **run** is one go of the agent within it
+  (`vendor:docs/spec/1.0/basic/index.mdx:86` "identifies a conversation",
+  `vendor:docs/spec/1.0/basic/index.mdx:88` "identifies one run").
+
 ## The task
 
 Events flow from the agent to the application. One message goes the other way, and it opens
@@ -25,11 +35,14 @@ what is required, the tests go by the schema.
 2. `vendor/ag-ui/spec/1.0/schema.json`: find the `RunAgentInput` definition under `$defs`,
    and follow its `$ref`s as far as you need to.
 
+Links inside those pages are paths on the spec's website. A link to `/spec/1.0/<page>` is the
+file `vendor/ag-ui/docs/spec/1.0/<page>.mdx`, or `<page>/index.mdx` when the page is a folder.
+
 If `vendor/ag-ui` is empty, run `scripts/bootstrap.sh`.
 
 ## Do it
 
-Work on your own branch:
+Work on your own branch. If you are not already on it:
 
 ```console
 git switch -c turn/00
@@ -52,10 +65,38 @@ every exercise test to fail. Run the gate there like this (CI does it by itself)
 AGUI_LAB_EXERCISES=turn scripts/gate.sh
 ```
 
+With `AGUI_LAB_EXERCISES=turn`, G7 prints each exercise test's result and enforces none of them;
+every other check runs as before.
+
+## Check yourself
+
+After the tests pass. The tests do not answer these; the prose of `run-input.mdx` does.
+
+1. A real client built for this version of the protocol has to send something that the smallest
+   schema-valid input leaves out. What is it, why does the schema not require it, and when may a
+   client still omit it?
+2. Your function sends one message. What must `messages` hold on the third turn of a
+   conversation, and why?
+3. Pick two members you left out. What must the producer take the absence of each to mean?
+4. The producer cannot parse your input. Which event tells the application about it?
+
+The answers are in `ANSWERS.md` in this folder on the `solutions` branch.
+
 ## Record the pass
 
-Commit your work on `turn/00` and note that commit (`git rev-parse --short HEAD`). Then, on
-`main`, add to the phase's line in `specs/progress.md` that you passed, naming the `turn/00`
-commit. You can ask your agent to add the line.
+This step is for the lab's owner. Other readers skip it.
 
-The reference answer is on the `solutions` branch. Look only after your own run is green.
+Commit your work on `turn/00` and note that commit (`git rev-parse --short HEAD`). Then switch to
+`main` and, in `specs/progress.md`, add to the `00 scaffold` entry that exercise 00 was passed,
+naming that `turn/00` commit. Make this edit on `main`, not on `turn/00`. You can ask your agent to
+make it.
+
+## The reference answer
+
+It is on the `solutions` branch. Look only after your own run is green:
+
+```console
+git fetch origin solutions
+git show origin/solutions:exercises/00-warmup/run_input.py
+git show origin/solutions:exercises/00-warmup/ANSWERS.md
+```
