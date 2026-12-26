@@ -177,6 +177,42 @@ phase 2 build waits for this.
 
 ## Result
 
-Status: open
+Status: built, reviewed and walked 2026-12-27; closing on CI
 
-Accepted limits: none yet.
+- **Build:** four `global-builder` agents on Sonnet in parallel worktrees, then a fifth for the
+  lesson, from one interface sheet.
+- **Review:** one round, `global-adversarial-reviewer` on Opus, effort high, over the tap, viewer
+  and recorder: 0 blockers, 3 majors, 14 minors. The majors are fixed, with tests:
+  - A malformed credential header in a fixture reached stderr in a traceback.
+  - A crashed subject was shown as rejected input.
+  - A trace with two runs got a wrong verdict.
+- **Learner walk:** `audits/learner-walk-01.md`. The walker could explain all four points of the
+  objective, and passed exercise 01.
+- **Gate time:** GATE_TIME on the owner's machine, with other work running.
+
+Exercise 00 was waived, not passed: on 2026-12-27 the owner asked for two agents to walk it as
+stand-ins, for their feedback to be used, and for the work to proceed without waiting. Both
+agents passed. That tested the exercise, not the owner, so it stays theirs to do.
+
+Departures from this spec, decided by the controller under the owner's instruction to decide
+high-confidence, low-risk points and log them:
+
+- **The subject's socket is in a private temporary directory (mode 0700)**, not the run
+  directory. Reason: a socket path is limited to about 107 bytes, and clone paths can be longer.
+- **Bootstrap refuses Python 3.15 and newer**, and installs third-party packages for the subject
+  from wheels only. Reason: the starter's lock has no 3.15 wheels, and the source build that
+  followed fetched a Rust toolchain into the user's cache (law 3).
+- **Exercise 01 has lab-written streams beside upstream's.** Reason: the walk showed that
+  upstream has no stream for some of the rules in scope.
+- **The trace has a `no-response` record**, and `upstream-closed` says whether the end was clean.
+  Reason: a failure of the subject must not look like its answer.
+- **The recorder and viewer refuse more than one run** for now. Phase 4 lifts that.
+
+Accepted limits:
+
+- A chunked request body gets a 411 and leaves no record. No client in this lab sends one.
+- The tap's own read buffer can split a large block, so a `[split]` mark is not always the
+  network's doing. The lesson says so.
+- JSON nested about 1,000 levels deep gives a traceback in the viewer.
+- An HTTP 200 with a content type other than `text/event-stream` is shown as rejected.
+- The names of upstream's streams give away whether they are fatal.
