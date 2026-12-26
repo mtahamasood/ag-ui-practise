@@ -120,3 +120,36 @@ def test_lesson_template_has_the_sections_and_its_block_runs(tmp_path: Path) -> 
     template = (ROOT / "docs" / "lesson-template.md").read_text(encoding="utf-8")
     assert list(check_lessons.BLOCK.finditer(template))
     assert run_on(tmp_path, template) == []
+
+
+FALSE = "```console\nfalse\n```\n"
+ECHO = block("echo hello")
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<!-- run -->\n\n" + FALSE,
+        "<!--run-->\n" + FALSE,
+        "<!-- Run -->\n" + FALSE,
+        "<!-- run -->\n```bash\nfalse\n```\n",
+        "- item\n\n  <!-- run -->\n  ```console\n  false\n  ```\n",
+        "``` `not` a fence ```\n<!-- run -->\n\n" + FALSE,
+        ECHO + "<!-- expect -->\n\n```text\nbye\n```\n",
+        ECHO + "<!-- expect -->\n```\nbye\n```\n",
+        ECHO + "It prints:\n\n<!-- expect -->\n```text\nbye\n```\n",
+        ECHO + "<!-- expected -->\n```text\nbye\n```\n",
+    ],
+)
+def test_malformed_block_is_a_finding_with_its_line(tmp_path: Path, body: str) -> None:
+    text = sections() + body
+    marker = max(i for i, line in enumerate(text.split("\n"), 1) if "<!--" in line)
+    errors = run_on(tmp_path, text)
+    assert len(errors) == 1
+    assert errors[0].startswith(f"docs/lessons/01-x.md:{marker}: ")
+    assert "not part of a runnable block" in errors[0]
+
+
+def test_markers_shown_as_code_are_not_findings(tmp_path: Path) -> None:
+    body = "Mark it `<!-- run -->`.\n\n~~~markdown\n<!-- run -->\n\n<!-- expect -->\n~~~\n"
+    assert run_on(tmp_path, sections() + body) == []

@@ -2,7 +2,9 @@
 
 A runnable block is a ```console block preceded by `<!-- run -->`; an expected block is a
 ```text block preceded by `<!-- expect -->` right after it (specs/tech-stack.md, Conventions).
-Blocks run from the repo root. Zero lessons passes unless --min-lessons asks for more.
+A run or expect marker outside fenced and inline code that is not part of such a block is a
+finding, so a block written another way is never skipped. Blocks run from the repo root. Zero
+lessons passes unless --min-lessons asks for more.
 
 Usage: python3 tools/check_lessons.py [--min-lessons N] [repo-root]
 """
@@ -16,6 +18,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+from collections.abc import Iterator
 from pathlib import Path
 
 SECTIONS = (
@@ -30,11 +33,13 @@ SECTIONS = (
     "Answers",
 )
 BLOCK = re.compile(
-    r"<!-- run -->[ \t]*\n```console\n(?P<cmd>.*?)\n```"
-    r"(?:[ \t]*\n+<!-- expect -->[ \t]*\n```text\n(?P<expect>.*?)\n```)?",
+    r"(?P<run_marker><!-- run -->)[ \t]*\n```console\n(?P<cmd>.*?)\n```"
+    r"(?:[ \t]*\n+(?P<expect_marker><!-- expect -->)[ \t]*\n```text\n(?P<expect>.*?)\n```)?",
     re.DOTALL,
 )
-OPEN_FENCE = re.compile(r"^(`{3,}|~{3,})")
+OPEN_FENCE = re.compile(r"^(`{3,}(?=[^`]*$)|~{3,})")
+MARKER = re.compile(r"<!--\s*(?:run|expect)[^>]*-->", re.IGNORECASE)
+CODE_SPAN = re.compile(r"(`+)(?:(?!\1).)+\1")
 TIMEOUT_S = 120
 
 
@@ -47,11 +52,11 @@ def _script(block: str) -> str:
     return "\n".join(line[2:] if line.startswith("$ ") else line for line in lines)
 
 
-def _strip_fences(text: str) -> str:
-    """Drop fenced code (CommonMark): three or more backticks or tildes open a fence; only a
-    line of the same character, at least as long, with nothing after it but spaces or tabs,
-    closes it. A fence never closed runs to the end of the text."""
-    kept: list[str] = []
+def _prose(text: str) -> Iterator[tuple[int, str]]:
+    """(offset, line) for each line outside fenced code (CommonMark): three or more backticks or
+    tildes open a fence; only a line of the same character, at least as long, with nothing after
+    it but spaces or tabs, closes it. A fence never closed runs to the end of the text."""
+    offset = 0
     fence: str | None = None
     for line in text.split("\n"):
         if fence is None:
@@ -59,17 +64,38 @@ def _strip_fences(text: str) -> str:
             if m:
                 fence = m.group(1)
             else:
-                kept.append(line)
+                yield offset, line
         else:
             body = line.rstrip(" \t")
             if len(body) >= len(fence) and body == fence[0] * len(body):
                 fence = None
-    return "\n".join(kept)
+        offset += len(line) + 1
+
+
+def check_markers(label: str, text: str) -> list[str]:
+    """Every run or expect marker in the prose must belong to a block that BLOCK matches."""
+    used = {
+        m.start(group)
+        for m in BLOCK.finditer(text)
+        for group in ("run_marker", "expect_marker")
+    }
+    errors: list[str] = []
+    for offset, line in _prose(text):
+        # Blank out inline code, keeping the offsets: a marker shown as code is not a marker.
+        visible = CODE_SPAN.sub(lambda m: " " * len(m.group()), line)
+        for marker in MARKER.finditer(visible):
+            at = offset + marker.start()
+            if at not in used:
+                number = text.count("\n", 0, at) + 1
+                errors.append(
+                    f"{label}:{number}: {marker.group()} is not part of a runnable block"
+                )
+    return errors
 
 
 def check_sections(label: str, text: str) -> list[str]:
     """The `##` headings for SECTIONS must exist, outside code fences, in that order."""
-    prose = _strip_fences(text)
+    prose = "\n".join(line for _, line in _prose(text))
     headings = [h.strip().lower() for h in re.findall(r"^##\s+(.+)$", prose, re.MULTILINE)]
     errors: list[str] = []
     positions: list[int] = []
@@ -143,6 +169,7 @@ def check(root: Path, min_lessons: int) -> tuple[int, list[str]]:
         text = lesson.read_text(encoding="utf-8")
         label = str(lesson.relative_to(root))
         errors += check_sections(label, text)
+        errors += check_markers(label, text)
         errors += check_blocks(root, label, text)
     return len(lessons), errors
 
