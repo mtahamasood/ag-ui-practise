@@ -20,18 +20,16 @@ You need Linux or WSL, git, Python 3.12 or newer, and
 ```bash
 git clone https://github.com/mtahamasood/ag-ui-practise.git
 cd ag-ui-practise
-git submodule update --init --depth 1
 scripts/bootstrap.sh
 scripts/gate.sh
 ```
 
-- `git submodule update` fetches the pinned copy of AG-UI into `vendor/ag-ui`.
-- `scripts/bootstrap.sh` checks the tools above and the pinned commit, and installs the
-  repo's pre-push hook. If `core.hooksPath` is set, it warns you.
+- `scripts/bootstrap.sh` checks the tools above, fetches the pinned copy of AG-UI into
+  `vendor/ag-ui`, installs the pinned dev tools into the project's own environment, and
+  installs the repo's pre-push hook. If `core.hooksPath` is set, it warns you.
 - `scripts/gate.sh` runs every check: lint, type check, tests, lessons, citations, run
   output, exercises and spec claims. It stops at the first failure and prints
-  `gate: all green` when everything passes. `uv` installs the pinned dev tools into the
-  project's own environment.
+  `gate: all green` when everything passes.
 
 ## Your turn
 
