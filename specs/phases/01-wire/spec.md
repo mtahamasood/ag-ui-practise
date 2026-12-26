@@ -1,6 +1,6 @@
 # Phase 1: the wire
 
-Status: spec, awaiting owner review. The build waits for exercise 00 (mission D1).
+Status: spec, approved by the owner 2026-12-27. The build waits for exercise 00 (mission D1).
 
 ## Objective
 

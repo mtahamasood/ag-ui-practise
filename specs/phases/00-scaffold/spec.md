@@ -1,6 +1,6 @@
 # Phase 0: scaffold
 
-Status: spec, awaiting owner review
+Status: spec, approved by the owner 2026-12-27
 
 ## Objective
 
