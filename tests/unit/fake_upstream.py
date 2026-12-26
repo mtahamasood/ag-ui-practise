@@ -70,4 +70,7 @@ class FakeUpstream:
             conn.settimeout(TIMEOUT)
             request = read_request(conn)
             self.requests.append(request)
-            self._reply(conn, request)
+            try:
+                self._reply(conn, request)
+            except ConnectionError:
+                pass  # the other side hung up mid-reply, as some tests make the tap do
