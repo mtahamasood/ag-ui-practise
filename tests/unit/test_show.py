@@ -393,3 +393,30 @@ def test_snapshot_messages_and_nested_ids(
     code, out, _ = view(capsys, write_trace(tmp_path, STARTED, text, body=body), "--full")
     [row] = rows(out, "TEXT_MESSAGE_START")
     assert row.split()[-1] == "m1" and '"id": "m2"' in out
+
+
+def test_unanswered_request_is_not_a_broken_connection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The order the tap writes when the subject does not answer.
+    closed: Record = {"dir": "tap", "kind": "upstream-closed", "clean": False}
+    none: Record = {"dir": "tap", "kind": "no-response", "status": 502, "reason": "OSError"}
+    code, out, err = view(capsys, write_trace(tmp_path, head=closed, tail=(none,)))
+    assert (code, err) == (0, "")
+    assert "no response from the subject (OSError)" in out
+    assert "broke" not in out and "rejected" not in out
+    assert out.splitlines()[-1].startswith("no response (")
+
+
+def test_request_body_that_is_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_trace(tmp_path, STARTED, FINISHED)
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    del records[1]["body"]
+    records[1]["b64"] = base64.b64encode(b'{"a":"\xff\x1b"}').decode()
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    for flags in ([], ["--full"]):
+        code, out, err = view(capsys, path, *flags)
+        assert (code, err) == (0, ""), flags
+        assert "request:  POST /agentic_chat  (body is not UTF-8)" in out
+        assert "\x1b" not in out and out.splitlines()[-1] == "complete"
+    assert "\\xff\\x1b" in out, "--full shows the bytes, escaped"

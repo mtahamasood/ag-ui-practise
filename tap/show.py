@@ -165,8 +165,12 @@ def _add_record(trace: Trace, record: dict[str, Any]) -> None:
                 f"record seq {record['seq']} is a second request: "
                 "the viewer reads one run per trace for now"
             )
+        if isinstance(record.get("b64"), str):  # a body that is not UTF-8
+            data = base64.b64decode(record["b64"], validate=True)
+            body = data.decode("utf-8", "backslashreplace")
+            record = {**record, "body": body, "binary": True}
         if not all(isinstance(record.get(k), str) for k in ("method", "path", "body")):
-            raise ValueError("a request needs method, path and body")
+            raise ValueError("a request needs method, path, and body or b64")
         if not _is_headers(record.get("headers")):
             raise ValueError("headers must be [name, value] pairs")
         trace.request = record
@@ -339,6 +343,8 @@ def event_key(ids: Ids, value: dict[str, Any]) -> str:
 
 
 def parse_body(request: dict[str, Any]) -> dict[str, Any] | None:
+    if request.get("binary"):
+        return None
     try:
         body = json.loads(request["body"])
     except (ValueError, RecursionError):
@@ -350,7 +356,8 @@ def request_body(request: dict[str, Any], ids: Ids, real: bool) -> tuple[str, st
     """The summary of the request body, and the whole body to print under --full."""
     body = parse_body(request)
     if body is None:
-        return "(body is not a JSON object)", esc_block(request["body"])
+        problem = "not UTF-8" if request.get("binary") else "not a JSON object"
+        return f"(body is {problem})", esc_block(request["body"])
     named = ids.rename(body)
     shown = body if real else named
     parts = [f"{k}={esc(shown[k])}" for k in ("threadId", "runId") if isinstance(shown.get(k), str)]
@@ -399,7 +406,7 @@ def connection_lines(trace: Trace) -> list[str]:
     if trace.cut_after is not None:
         after = trace.cut_after
         out.append(f"the tap cut the stream after the {ordinal(after)} event (--cut-after {after})")
-    if trace.broken:
+    if trace.broken and trace.no_response is None:  # with no response there is nothing to break
         out.append("the connection broke: the subject's response did not end cleanly")
     if trace.client_closed:
         out.append("the client closed the connection before the response ended")
