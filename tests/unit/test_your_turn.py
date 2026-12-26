@@ -57,3 +57,15 @@ def test_a_bad_or_unknown_number_is_one_line(lab: Path, args: tuple[str, ...]) -
     assert run.returncode == 2
     assert run.stdout == ""
     assert len(run.stderr.splitlines()) == 1
+
+
+def test_a_failing_exercise_prints_short_tracebacks(lab: Path) -> None:
+    body = "def stub(*args: object) -> None:\n    raise NotImplementedError\n\n\n"
+    body += "def test_it() -> None:\n    marker = 'only-in-a-long-traceback'\n"
+    body += "    result = [stub(marker, marker)]\n"
+    (lab / "exercises" / "01-demo" / "test_01.py").write_text(body)
+    run = your_turn(lab, "01")
+    assert run.returncode == 1, run.stdout + run.stderr
+    assert "raise NotImplementedError" in run.stdout
+    assert "only-in-a-long-traceback'" not in run.stdout
+    assert "^^^^" not in run.stdout

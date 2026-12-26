@@ -1,6 +1,6 @@
 # Phase 0: scaffold
 
-Status: spec, approved by the owner 2026-12-27
+Status: closed 2026-12-27 (spec approved by the owner 2026-12-27)
 
 ## Objective
 
@@ -122,7 +122,8 @@ Write `make_run_input` (P0-D3). Read `vendor/ag-ui/docs/spec/1.0/basic/run-input
 
 ## Result
 
-Status: built and reviewed 2026-12-27; closing on CI
+Status: closed 2026-12-27, tag `lesson-00`. CI runs: `main` 52023298088, `solutions` 52023236208
+(both green)
 
 - **Build:** five `global-builder` agents on Sonnet in parallel worktrees, over a shared base
   commit (`b8e73bc`). The owner asked for a controller session with parallel agents.
