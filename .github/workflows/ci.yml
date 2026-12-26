@@ -38,7 +38,8 @@ jobs:
         run: scripts/bootstrap.sh
       - name: Gate
         env:
-          BRANCH: ${{ github.head_ref || github.ref_name }}
+          # A pull request is judged as its target, so an answer cannot pass on its way to main.
+          BRANCH: ${{ github.base_ref || github.ref_name }}
         run: |
           case "$BRANCH" in
             solutions) export AGUI_LAB_EXERCISES=solved ;;

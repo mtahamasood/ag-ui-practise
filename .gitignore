@@ -4,7 +4,7 @@ __pycache__/
 .venv/
 .env
 .env.*
-runs/
+/runs/
 .claude/worktrees/
 .venv*/
 *.gguf
