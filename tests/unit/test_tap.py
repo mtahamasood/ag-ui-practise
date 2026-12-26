@@ -44,6 +44,7 @@ class Tap:
             [*command, "--trace", str(self.trace), *options],
             cwd=ROOT,
             stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
             bufsize=0,
         )
         assert self.process.stdout
@@ -189,6 +190,7 @@ def test_record_shape(where: Path) -> None:
     assert (got["kind"], got["status"], got["reason"]) == ("response", 200, "OK")
     assert ["Content-Type", "text/event-stream"] in got["headers"] and got["dropped"] == []
     assert kinds(records)[3:] == ["chunk"] * (len(records) - 4) + ["upstream-closed"]
+    assert records[-1]["clean"] is True, "a complete stream must be recorded as clean"
     assert "b64" in records[3] and "b64" in records[4], "split UTF-8 must be recorded as b64"
     assert "text" in records[-2], "a UTF-8 chunk must be recorded as text"
     assert body_of(records) == body, "the chunks joined are not the response body"
@@ -281,8 +283,12 @@ def test_upstream_fails_before_response(where: Path, how: str) -> None:
             response = send(sock, request())
             assert (response.status, response.read()) == (502, b"")
         records = tap.records()
-    assert kinds(records) == ["start", "request", "upstream-closed", "response"]
-    assert records[-1]["status"] == 502
+    assert kinds(records) == ["start", "request", "upstream-closed", "no-response"]
+    assert records[2]["clean"] is False, "nothing came back, so the end was not clean"
+    gave_up = records[-1]
+    assert (gave_up["dir"], gave_up["status"]) == ("tap", 502), "the 502 is the tap's own"
+    assert set(gave_up) == {"seq", "t_ns", "dir", "kind", "status", "reason"}
+    assert gave_up["reason"], "no reason given"
 
 
 @pytest.mark.parametrize(
@@ -301,6 +307,42 @@ def test_upstream_dies_mid_stream(where: Path, reply: Reply) -> None:
         records = tap.records()
     assert cut.value.partial == EVENTS[0], "the client should get what did arrive"
     assert kinds(records)[-2:] == ["chunk", "upstream-closed"]
+    assert records[-1]["clean"] is False, "a broken stream must not look like a clean end"
+
+
+def test_cut_after_leading_bom(where: Path) -> None:
+    bom = b"\xef\xbb\xbf"
+    reply = says(CHUNKED, chunk(bom[:2]), chunk(bom[2:] + b"".join(EVENTS)), chunk(b""))
+    with tapped(where, reply, "--cut-after", "1") as (tap, _):
+        with tap.connect() as sock:
+            with pytest.raises(http.client.IncompleteRead) as cut:
+                send(sock, request()).read()
+        records = tap.records()
+    assert cut.value.partial == bom + EVENTS[0], "the BOM hid the first event from the count"
+    assert records[-1]["kind"] == "cut"
+
+
+def test_request_body_not_utf8(where: Path) -> None:
+    raw = b"\xff\x00 not text"
+    with tapped(where, says(b"HTTP/1.1 204 No Content\r\n\r\n")) as (tap, upstream):
+        with tap.connect() as sock:
+            send(sock, request(body=raw)).read()
+        records = tap.records()
+    assert upstream.requests[0].endswith(raw), "the body was not forwarded as sent"
+    sent = records[1]
+    assert "body" not in sent, "a body that is not UTF-8 must not be recorded as text"
+    assert base64.b64decode(sent["b64"]) == raw
+
+
+@pytest.mark.parametrize("length", ["abc", "-1", "+3", ""])
+def test_bad_content_length(where: Path, length: str) -> None:
+    head = f"POST /x HTTP/1.1\r\nHost: subject\r\nContent-Length: {length}\r\n\r\n"
+    with tapped(where, says()) as (tap, upstream):
+        with tap.connect() as sock:
+            assert send(sock, head.encode()).status == 400, "expected 400 at once"
+        records = tap.records()
+    assert tap.process.stderr and tap.process.stderr.read() == b"", "the tap printed a traceback"
+    assert upstream.requests == [] and kinds(records) == ["start"]
 
 
 @pytest.mark.parametrize("signal_name", ["SIGTERM", "SIGINT"])
