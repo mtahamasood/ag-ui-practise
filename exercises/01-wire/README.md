@@ -18,8 +18,10 @@ stream is legal.
 ## Scope
 
 Only the run-lifecycle and text-message rules: the `RUN_*` events and `TEXT_MESSAGE_START`,
-`TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END`. Ignore every other type. You are not validating
-fields against the schema; that comes in phase 2.
+`TEXT_MESSAGE_CONTENT` and `TEXT_MESSAGE_END`. Treat an event of any other type as if it were not
+in the stream: here it never makes a stream fatal, wherever it sits, even where a consumer of the
+full protocol might reject it. You are not validating fields against the schema; that comes in
+phase 2.
 
 ## Read first
 
@@ -34,11 +36,18 @@ the file `vendor/ag-ui/docs/spec/1.0/<page>.mdx`.
 
 ## The judge
 
-The tests replay event streams from upstream's own conformance corpus, the files its client SDKs
-are tested with, so the expected outcomes are upstream's and not this lab's. Each test is named for
-its stream file in `vendor/ag-ui/spec/1.0/conformance/streams/`; in a file, `stream` is the input and
-`expect.outcome` says whether a client must reject it. The folder above has a `README.md` on the
-format. Only fatal against not fatal is compared.
+Most tests replay event streams from upstream's own conformance corpus, the files its client SDKs
+are tested with, so those expected outcomes are upstream's and not this lab's. Each such test is
+named for its stream file in `vendor/ag-ui/spec/1.0/conformance/streams/`; in a file, `stream` is
+the input and `expect.outcome` says whether a client must reject it. The folder above has a
+`README.md` on the format.
+
+The tests named `test_lab_*` use short streams written by this lab, because upstream's do not
+exercise everything in scope. They are in `test_lifecycle.py`, each under the spec line it rests on.
+Only fatal against not fatal is compared.
+
+The pinned checkout also holds upstream's client code, including its own checker for these rules.
+Do not open upstream client sources until you have passed.
 
 ## Do it
 
