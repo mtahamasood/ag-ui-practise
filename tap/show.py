@@ -29,7 +29,9 @@ The request and the response each get one line, then every SSE event gets one:
   type  the event's type, then its ids, then its text if it carries any
 
 ids are renamed in order of first appearance: threads t1, runs r1, messages m1,
-tool calls tc1. --real-ids keeps them as sent.
+tool calls tc1. The `id` of an entry in messages or toolCalls gets the same name as the
+messageId or toolCallId that refers to it; if no member like that does, it is numbered after
+those that have one. --real-ids keeps ids as sent.
 
 framing marks, after an event:
   [split: chunks 3-4]        the event began in chunk 3 and was complete only in chunk 4
@@ -37,14 +39,15 @@ framing marks, after an event:
   ignored: ...               a comment line, or a field other than data: a consumer skips it
   not an event: ...          the stream ended before the blank line that would complete it
 
-last line: complete, truncated (no RUN_FINISHED or RUN_ERROR), or rejected (no event stream).
+last line: complete, truncated (no RUN_FINISHED or RUN_ERROR), rejected (no event stream),
+or no response (the subject did not answer, and the tap answered for it).
 
 --explain <file>#<section> reads the list items under `## <section>`:
   - `TEXT_MESSAGE_CONTENT m1 #2`: the second such event (no number means #1)
-  - `TEXT_MESSAGE_CONTENT m1 *`: every such event
+  - `TEXT_MESSAGE_CONTENT m1 *`: every such event (printed once, then `(same note)`)
 It fails on an event with no note, and on a note that matches no event.
 
-exit status: 0 ok, 1 --explain mismatch, 2 usage or unreadable trace.
+exit status: 0 ok, 1 --explain mismatch, 2 usage, unreadable trace or unreadable event.
 """
 
 ID_PREFIX = {
@@ -56,6 +59,7 @@ ID_PREFIX = {
     "toolCallId": "tc",
 }
 SHOWN_IDS = ("threadId", "runId", "messageId", "toolCallId")
+NESTED_ID = {"messages": "m", "toolCalls": "tc"}  # lists whose entries have an `id` of that kind
 KEY_IDS = ("toolCallId", "messageId", "runId")  # most specific first
 TERMINAL = ("RUN_FINISHED", "RUN_ERROR")
 TEXT_WIDTH = 40
@@ -102,18 +106,33 @@ class Ids:
             self._names[prefix, real] = f"{prefix}{self._counts[prefix]}"
         return self._names[prefix, real]
 
-    def rename(self, value: Any) -> Any:
-        """A copy of a JSON value with every id member renamed."""
+    def learn(self, value: Any) -> None:
+        """Name the ids held in `...Id` members. Do this for the whole trace before `rename`,
+        so that an `id` inside messages or toolCalls never takes one of their numbers."""
         if isinstance(value, list):
-            return [self.rename(item) for item in value]
+            for item in value:
+                self.learn(item)
+        elif isinstance(value, dict):
+            for key, item in value.items():
+                if key in ID_PREFIX and isinstance(item, str):
+                    self.name(ID_PREFIX[key], item)
+                else:
+                    self.learn(item)
+
+    def rename(self, value: Any, id_prefix: str | None = None) -> Any:
+        """A copy of a JSON value with every id renamed; `id_prefix` is the kind of `id` here."""
+        if isinstance(value, list):
+            return [self.rename(item, id_prefix) for item in value]
         if not isinstance(value, dict):
             return value
-        return {
-            key: self.name(ID_PREFIX[key], item)
-            if key in ID_PREFIX and isinstance(item, str)
-            else self.rename(item)
-            for key, item in value.items()
-        }
+        out = {}
+        for key, item in value.items():
+            prefix = id_prefix if key == "id" else ID_PREFIX.get(key)
+            if prefix and isinstance(item, str):
+                out[key] = self.name(prefix, item)
+            else:
+                out[key] = self.rename(item, NESTED_ID.get(key))
+        return out
 
 
 # -- reading the trace ------------------------------------------------------------------------
@@ -125,6 +144,9 @@ class Trace:
     response: dict[str, Any] | None = None
     chunks: list[tuple[int, int, bytes]] = field(default_factory=list)  # seq, t_ns, bytes
     cut_after: int | None = None
+    no_response: dict[str, Any] | None = None  # the tap answered because the subject did not
+    broken: bool = False  # the subject's response did not end cleanly
+    client_closed: bool = False
 
 
 def _is_headers(value: Any) -> bool:
@@ -138,8 +160,17 @@ def _add_record(trace: Trace, record: dict[str, Any]) -> None:
     """File one record; raise ValueError if a member it needs is missing or of the wrong type."""
     kind = record["kind"]
     if kind == "request":
+        if trace.request is not None:
+            raise ShowError(
+                f"record seq {record['seq']} is a second request: "
+                "the viewer reads one run per trace for now"
+            )
+        if isinstance(record.get("b64"), str):  # a body that is not UTF-8
+            data = base64.b64decode(record["b64"], validate=True)
+            body = data.decode("utf-8", "backslashreplace")
+            record = {**record, "body": body, "binary": True}
         if not all(isinstance(record.get(k), str) for k in ("method", "path", "body")):
-            raise ValueError("a request needs method, path and body")
+            raise ValueError("a request needs method, path, and body or b64")
         if not _is_headers(record.get("headers")):
             raise ValueError("headers must be [name, value] pairs")
         trace.request = record
@@ -156,7 +187,17 @@ def _add_record(trace: Trace, record: dict[str, Any]) -> None:
             raise ValueError("a chunk needs text or b64")
         trace.chunks.append((record["seq"], record["t_ns"], data))
     elif kind == "cut":
-        trace.cut_after = record.get("after")
+        if not isinstance(record.get("after"), int):
+            raise ValueError("a cut needs after")
+        trace.cut_after = record["after"]
+    elif kind == "no-response":
+        if not isinstance(record.get("status"), int) or not isinstance(record.get("reason"), str):
+            raise ValueError("a no-response needs status and reason")
+        trace.no_response = record
+    elif kind == "upstream-closed":
+        trace.broken = record.get("clean") is False
+    elif kind == "client-closed":
+        trace.client_closed = True
 
 
 def load(path: Path) -> Trace:
@@ -210,8 +251,18 @@ class Event:
     t_ns: int
     type: str
     json: dict[str, Any]  # as sent
-    named: dict[str, Any]  # ids renamed
     key: str = ""  # what --explain matches: type, id, and #n
+    marks: list[str] = field(default_factory=list)
+
+
+@dataclass
+class Unreadable:
+    """An SSE event whose data is not a protocol event."""
+
+    seq: int
+    t_ns: int
+    data: str
+    problem: str
     marks: list[str] = field(default_factory=list)
 
 
@@ -224,17 +275,18 @@ class Raw:
 
 @dataclass
 class Stream:
-    items: list[Event | Raw | str]  # in order; a str is a line to print as it is
+    items: list[Event | Unreadable | Raw | str]  # in order; a str is a line to print as it is
     events: list[Event]
 
 
-def parse_event(data: str, seq: int) -> dict[str, Any]:
+def parse_event(data: str) -> dict[str, Any]:
+    """The event in one `data` value; raise ValueError saying why it is not one."""
     try:
         value = json.loads(data)
     except (ValueError, RecursionError) as exc:
-        raise ShowError(f"event completed at seq {seq}: data is not JSON: {exc}") from exc
+        raise ValueError(f"data is not JSON: {exc}") from exc
     if not isinstance(value, dict) or not isinstance(value.get("type"), str):
-        raise ShowError(f"event completed at seq {seq}: data is not an object with a type")
+        raise ValueError("data is not an object with a type")
     return value
 
 
@@ -244,24 +296,29 @@ def read_stream(trace: Trace, ids: Ids) -> Stream:
     occurrences: Counter[str] = Counter()
     for seq, t_ns, data in trace.chunks:
         stream.items.append(Raw(seq, t_ns, data))
-        completed = []
+        completed: list[Event | Unreadable] = []
         for block in splitter.feed(data, seq):
             stream.items.extend(ignored_line(line) for line in block.ignored)
             if block.data is None:
                 continue
-            value = parse_event(block.data, seq)
-            event = Event(seq, t_ns, value["type"], value, ids.rename(value))
+            item: Event | Unreadable
+            try:
+                value = parse_event(block.data)
+            except ValueError as exc:
+                item = Unreadable(seq, t_ns, block.data, str(exc))
+            else:
+                ids.learn(value)
+                key = event_key(ids, value)
+                occurrences[key] += 1
+                item = Event(seq, t_ns, value["type"], value, f"{key} #{occurrences[key]}")
+                stream.events.append(item)
             if block.first_chunk != block.last_chunk:
-                event.marks.append(f"[split: chunks {block.first_chunk}-{block.last_chunk}]")
-            key = event_key(ids, value)
-            occurrences[key] += 1
-            event.key = f"{key} #{occurrences[key]}"
-            completed.append(event)
-            stream.items.append(event)
-            stream.events.append(event)
+                item.marks.append(f"[split: chunks {block.first_chunk}-{block.last_chunk}]")
+            completed.append(item)
+            stream.items.append(item)
         if len(completed) > 1:
-            for event in completed:
-                event.marks.append(f"[{len(completed)} events in this chunk]")
+            for item in completed:
+                item.marks.append(f"[{len(completed)} events in this chunk]")
     leftover = splitter.finish()
     stream.items.extend(ignored_line(line) for line in leftover.ignored)
     if leftover.unfinished:
@@ -285,14 +342,22 @@ def event_key(ids: Ids, value: dict[str, Any]) -> str:
 # -- printing -----------------------------------------------------------------------------------
 
 
-def request_body(request: dict[str, Any], ids: Ids, real: bool) -> tuple[str, str]:
-    """The summary of the request body, and the whole body to print under --full."""
+def parse_body(request: dict[str, Any]) -> dict[str, Any] | None:
+    if request.get("binary"):
+        return None
     try:
         body = json.loads(request["body"])
     except (ValueError, RecursionError):
-        body = None
-    if not isinstance(body, dict):
-        return "(body is not a JSON object)", esc_block(request["body"])
+        return None
+    return body if isinstance(body, dict) else None
+
+
+def request_body(request: dict[str, Any], ids: Ids, real: bool) -> tuple[str, str]:
+    """The summary of the request body, and the whole body to print under --full."""
+    body = parse_body(request)
+    if body is None:
+        problem = "not UTF-8" if request.get("binary") else "not a JSON object"
+        return f"(body is {problem})", esc_block(request["body"])
     named = ids.rename(body)
     shown = body if real else named
     parts = [f"{k}={esc(shown[k])}" for k in ("threadId", "runId") if isinstance(shown.get(k), str)]
@@ -302,17 +367,50 @@ def request_body(request: dict[str, Any], ids: Ids, real: bool) -> tuple[str, st
     return " ".join(parts), pretty(shown)
 
 
-def event_line(event: Event, real: bool, width: int) -> str:
-    shown = event.json if real else event.named
+def messages_text(messages: list[Any]) -> str:
+    roles = [m.get("role") if isinstance(m, dict) else None for m in messages]
+    named = ", ".join(role if isinstance(role, str) else "?" for role in roles)
+    count = f"{len(messages)} message" + ("" if len(messages) == 1 else "s")
+    return shorten(f"{count}: {named}" if named else count)
+
+
+def event_line(event: Event, shown: dict[str, Any], width: int) -> str:
+    """One event's line; `shown` is its JSON with the ids as they are to be printed."""
     ids = " ".join(esc(shown[k]) for k in SHOWN_IDS if isinstance(shown.get(k), str))
     text = ""
     for name in ("delta", "message", "content"):
         if isinstance(shown.get(name), str):
             text = shorten(json.dumps(shown[name], ensure_ascii=False))
             break
+    if event.type == "MESSAGES_SNAPSHOT" and isinstance(shown.get("messages"), list):
+        text = messages_text(shown["messages"])
     parts = [f"{event.seq:>5}  {event.t_ns / 1e6:8.1f}  {esc(event.type):<{width}}  {ids:<8}"]
     parts += [esc(text), *event.marks]
     return "  ".join(p for p in parts if p).rstrip()
+
+
+def unreadable_line(item: Unreadable) -> str:
+    start = f"{item.seq:>5}  {item.t_ns / 1e6:8.1f}  unreadable event: {esc(item.problem)}"
+    return "  ".join([start, shorten(esc(item.data)), *item.marks])
+
+
+def ordinal(number: int) -> str:
+    teen = number % 100 in (11, 12, 13)
+    suffix = "th" if teen else {1: "st", 2: "nd", 3: "rd"}.get(number % 10, "th")
+    return f"{number}{suffix}"
+
+
+def connection_lines(trace: Trace) -> list[str]:
+    """What the tap saw happen to the connections."""
+    out = []
+    if trace.cut_after is not None:
+        after = trace.cut_after
+        out.append(f"the tap cut the stream after the {ordinal(after)} event (--cut-after {after})")
+    if trace.broken and trace.no_response is None:  # with no response there is nothing to break
+        out.append("the connection broke: the subject's response did not end cleanly")
+    if trace.client_closed:
+        out.append("the client closed the connection before the response ended")
+    return out
 
 
 def raw_line(chunk: Raw) -> str:
@@ -322,6 +420,9 @@ def raw_line(chunk: Raw) -> str:
 
 
 def summary(trace: Trace, events: list[Event]) -> str:
+    if trace.no_response is not None:
+        status = trace.no_response["status"]
+        return f"no response (the subject did not answer; the tap sent HTTP {status})"
     if trace.response is not None and not is_stream(trace.response):
         return f"rejected (HTTP {trace.response['status']}, no event stream)"
     last = None
@@ -335,10 +436,17 @@ def summary(trace: Trace, events: list[Event]) -> str:
     return "truncated (stream ended without RUN_FINISHED or RUN_ERROR)"
 
 
-def render(trace: Trace, full: bool, raw: bool, real: bool, notes: Notes | None) -> list[str]:
+def render(
+    trace: Trace, full: bool, raw: bool, real: bool, notes: Notes | None
+) -> tuple[list[str], list[int]]:
+    """The lines to print, and the seq of each event that could not be read."""
     assert trace.request is not None  # load() checked it
     ids = Ids()
     request = trace.request
+    # Read everything before naming anything for printing: see Ids.learn.
+    ids.learn(parse_body(request))
+    streamed = trace.response is not None and is_stream(trace.response)
+    stream = read_stream(trace, ids) if streamed or trace.response is None else Stream([], [])
     described, body = request_body(request, ids, real)
     out = [f"request:  {esc(request['method'])} {esc(request['path'])}  {described}".rstrip()]
     if full:
@@ -346,8 +454,10 @@ def render(trace: Trace, full: bool, raw: bool, real: bool, notes: Notes | None)
         out.append(body)
 
     response = trace.response
-    events: list[Event] = []
-    if response is None:
+    unreadable = []
+    if trace.no_response is not None:
+        out.append(f"no response from the subject ({esc(trace.no_response['reason'])})")
+    elif response is None:
         out.append("response: none recorded")
     else:
         media = header(response, "content-type") or "(no content type)"
@@ -363,10 +473,8 @@ def render(trace: Trace, full: bool, raw: bool, real: bool, notes: Notes | None)
         if notes is not None:
             out += notes.take(f"HTTP {response['status']} #1")
     else:
-        stream = read_stream(trace, ids)
-        events = stream.events
-        width = max([len(esc(e.type)) for e in events], default=5)
-        if events:
+        width = max([len(esc(e.type)) for e in stream.events], default=5)
+        if stream.events:
             out += ["", f"{'seq':>5}  {'ms':>8}  {'type':<{width}}  ids"]
         for item in stream.items:
             if isinstance(item, str):
@@ -374,16 +482,21 @@ def render(trace: Trace, full: bool, raw: bool, real: bool, notes: Notes | None)
             elif isinstance(item, Raw):
                 if raw:
                     out.append(raw_line(item))
-            else:
-                out.append(event_line(item, real, width))
+            elif isinstance(item, Unreadable):
+                unreadable.append(item.seq)
+                out.append(unreadable_line(item))
                 if full:
-                    out.append(pretty(item.json if real else item.named))
+                    out.append(esc_block(item.data))
+            else:
+                shown = item.json if real else ids.rename(item.json)
+                out.append(event_line(item, shown, width))
+                if full:
+                    out.append(pretty(shown))
                 if notes is not None:
                     out += notes.take(item.key)
-    if trace.cut_after is not None:
-        out.append(f"the tap cut the stream after event {esc(str(trace.cut_after))} (--cut-after)")
-    out += ["", summary(trace, events)]
-    return out
+    out += connection_lines(trace)
+    out += ["", summary(trace, stream.events)]
+    return out, unreadable
 
 
 # -- --explain ----------------------------------------------------------------------------------
@@ -401,11 +514,14 @@ class Notes:
         """The notes for one event (`key` ends in its #n), recording any mismatch."""
         every = key.rsplit(" #", 1)[0] + " *"
         found = [k for k in (key, every) if k in self._notes]
+        lines = [
+            "(same note)" if k == every and k in self._used else esc(self._notes[k]) for k in found
+        ]
         self._used.update(found)
         if not found:
             self.problems.append(f"no note for `{key.removesuffix(' #1')}`")
             return ["         (no note)"]
-        return [f"         {esc(self._notes[k])}" for k in found]
+        return [f"         {line}" for line in lines]
 
     def unmatched(self) -> list[str]:
         return [
@@ -480,7 +596,7 @@ def main(argv: list[str]) -> int:
         return int(exc.code or 0)
     try:
         notes = None if args.explain is None else read_notes(args.explain)
-        lines = render(load(args.trace), args.full, args.raw, args.real_ids, notes)
+        lines, unreadable = render(load(args.trace), args.full, args.raw, args.real_ids, notes)
         # A lone surrogate in a JSON string cannot be encoded: show it escaped, do not crash.
         text = "\n".join(lines).encode("utf-8", "backslashreplace").decode("utf-8")
         print(text)
@@ -488,6 +604,10 @@ def main(argv: list[str]) -> int:
         for problem in problems:
             print(f"explain: {problem}")
         sys.stdout.flush()
+        if unreadable:
+            count = f"{len(unreadable)} event" + ("" if len(unreadable) == 1 else "s")
+            where = ", ".join(str(seq) for seq in unreadable)
+            raise ShowError(f"{count} could not be read (seq {where})")
         return 1 if problems else 0
     except ShowError as exc:
         print(f"show: {esc(str(exc))}", file=sys.stderr)
