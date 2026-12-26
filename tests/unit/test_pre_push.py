@@ -19,7 +19,18 @@ class Bed:
         self.tmp = tmp
         self.bin = tmp / "bin"
         self.bin.mkdir()
-        for name in ("git", "bash", "sh", "env", "python3", "cat", "mkdir", "chmod", "dirname"):
+        for name in (
+            "git",
+            "bash",
+            "sh",
+            "env",
+            "python3",
+            "cat",
+            "mkdir",
+            "chmod",
+            "dirname",
+            "grep",
+        ):
             found = shutil.which(name)
             assert found, name
             (self.bin / name).symlink_to(found)
@@ -167,3 +178,27 @@ def test_hook_works_from_a_linked_worktree_and_after_a_move(bed: Bed) -> None:
     result = bed.push("side")
     assert result.returncode != 0 and "trace-shaped" in result.stderr
     assert bed.push("main").returncode == 0
+
+
+def test_install_upgrades_an_older_version_of_our_hook(bed: Bed) -> None:
+    hook = bed.repo / ".git/hooks/pre-push"
+    bed.install()
+    current = hook.read_text()
+    hook.write_text("#!/bin/sh\n# Installed by scripts/install-pre-push.sh: old.\nexit 0\n")
+    result = bed.install()
+    assert "upgraded" in result.stderr
+    assert hook.read_text() == current
+
+
+def test_unfetched_remote_tip_is_refused_in_one_line(bed: Bed) -> None:
+    bed.install()
+    assert bed.push().returncode == 0
+    other = bed.tmp / "other"
+    bed.run(bed.tmp, "git", "clone", "-q", "-b", "main", str(bed.remote), str(other))
+    bed.run(other, "git", "commit", "-qm", "theirs", "--allow-empty")
+    bed.run(other, "git", "push", "-q", "origin", "main")
+    bed.commit("a.md", "a\n")
+    result = bed.git("push", "--force", "origin", "main", check=False)
+    assert result.returncode != 0
+    assert "git fetch" in result.stderr and "Traceback" not in result.stderr
+    assert "theirs" in bed.published()
