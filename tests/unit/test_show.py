@@ -30,8 +30,13 @@ def write_trace(
     status: int = 200,
     content_type: str = "text/event-stream; charset=utf-8",
     body: Record | None = None,
+    head: Record | None = None,
+    tail: tuple[Record, ...] = ({"dir": "tap", "kind": "upstream-closed"},),
 ) -> Path:
-    """A trace of one POST: start (seq 0), request (1), response (2), the chunks from seq 3."""
+    """A trace of one POST: start (seq 0), request (1), response (2), the chunks from seq 3.
+
+    `head` replaces the response record, and `tail` the records after the last chunk.
+    """
     request = body if body is not None else {"threadId": "T-9", "runId": "R-9", "messages": []}
     records: list[Record] = [
         {"dir": "tap", "kind": "start", "pin": None, "upstream": "unix"},
@@ -44,7 +49,8 @@ def write_trace(
             "dropped": [],
             "body": json.dumps(request),
         },
-        {
+        head
+        or {
             "dir": "s2c",
             "kind": "response",
             "status": status,
@@ -53,7 +59,7 @@ def write_trace(
             "dropped": [],
         },
         *(chunk(c) for c in chunks),
-        {"dir": "tap", "kind": "upstream-closed"},
+        *tail,
     ]
     path = tmp_path / "trace.jsonl"
     path.write_text(
@@ -208,7 +214,9 @@ def test_explain_strict(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> N
     for flags in ([], ["--real-ids"]):
         code, out, err = view(capsys, good, "--explain", f"{notes}#hello", *flags)
         assert (code, err) == (0, ""), out
-    assert out.count("a piece of the text") == 3
+    assert out.count("a piece of the text") == 1, "a * note is printed in full once"
+    assert out.count("(same note)") == 2, "and every later event it covers says so"
+    assert out.index("a piece of the text") < out.index("(same note)")
     assert out.count("the second piece, which continues on this line") == 1
     assert out.index("RUN_STARTED") < out.index("the run opens") < out.index("a piece")
     assert "not this section" not in out
@@ -282,3 +290,133 @@ def test_unreadable_trace_is_one_line(tmp_path: Path, capsys: pytest.CaptureFixt
         assert err.count("\n") == 1
     code, _, err = view(capsys, tmp_path / "gone.jsonl")
     assert code == 2 and err.startswith("show: ")
+
+
+STARTED = event("RUN_STARTED", threadId="T-9", runId="R-9")
+FINISHED = event("RUN_FINISHED", threadId="T-9", runId="R-9")
+TRUNCATED = "truncated (stream ended without RUN_FINISHED or RUN_ERROR)"
+
+
+def test_second_request_is_refused(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    again: Record = {
+        "dir": "c2s",
+        "kind": "request",
+        "method": "POST",
+        "path": "/agentic_chat",
+        "headers": [],
+        "body": "{}",
+    }
+    code, out, err = view(capsys, write_trace(tmp_path, STARTED, FINISHED, tail=(again,)))
+    assert (code, out) == (2, ""), "no verdict at all"
+    assert err.startswith("show: ") and err.count("\n") == 1
+    assert "one run per trace" in err
+
+
+def test_no_response_from_the_subject(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    head: Record = {"dir": "tap", "kind": "no-response", "status": 502, "reason": "it\x1b hung up"}
+    code, out, err = view(capsys, write_trace(tmp_path, head=head, tail=()))
+    assert (code, err) == (0, "")
+    assert "no response from the subject (it\\x1b hung up)" in out
+    assert out.splitlines()[-1] == (
+        "no response (the subject did not answer; the tap sent HTTP 502)"
+    )
+    assert "rejected" not in out
+
+
+def test_broken_and_closed_connections(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for record, words in (
+        ({"kind": "upstream-closed", "clean": False}, "the connection broke"),
+        ({"kind": "upstream-closed", "clean": True}, None),
+        ({"kind": "upstream-closed"}, None),
+        ({"kind": "client-closed"}, "the client closed the connection"),
+    ):
+        path = write_trace(tmp_path, STARTED, tail=({"dir": "tap", **record},))
+        code, out, _ = view(capsys, path)
+        assert code == 0 and out.splitlines()[-1] == TRUNCATED, record
+        if words:
+            assert words in out, record
+        else:
+            assert "broke" not in out and "closed" not in out, record
+
+
+def test_bad_event_keeps_the_rest(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_trace(tmp_path, STARTED, b"data: {nope\n\n", FINISHED)
+    for flags in ([], ["--raw"], ["--full"]):
+        code, out, err = view(capsys, path, *flags)
+        assert code == 2, flags
+        assert err == "show: 1 event could not be read (seq 4)\n"
+        assert rows(out, "RUN_STARTED") and rows(out, "RUN_FINISHED")
+        [bad] = [line for line in out.splitlines() if "unreadable event" in line]
+        assert bad.split()[0] == "4" and "not JSON" in bad and "{nope" in bad
+        assert out.splitlines()[-1] == "complete"
+
+
+def test_finished_run_then_unfinished_run(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    code, out, _ = view(capsys, write_trace(tmp_path, STARTED, FINISHED, STARTED))
+    assert code == 0 and out.splitlines()[-1] == TRUNCATED
+
+
+def test_cut_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for after, ordinal in ((1, "1st"), (2, "2nd"), (3, "3rd"), (4, "4th"), (11, "11th")):
+        path = write_trace(tmp_path, STARTED, tail=({"dir": "tap", "kind": "cut", "after": after},))
+        code, out, _ = view(capsys, path)
+        assert code == 0
+        assert f"the tap cut the stream after the {ordinal} event (--cut-after {after})" in out
+
+
+def test_snapshot_messages_and_nested_ids(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    user = {"id": "msg-user", "role": "user", "content": "hi"}
+    call = {"id": "call-abc", "type": "function", "function": {"name": "f", "arguments": "{}"}}
+    messages = [
+        user,
+        {"id": "msg-asks", "role": "assistant", "toolCalls": [call]},
+        {"id": "msg-result", "role": "tool", "toolCallId": "call-abc", "content": "ok"},
+    ]
+    body = {"threadId": "T-9", "runId": "R-9", "messages": [user]}
+    snapshot = event("MESSAGES_SNAPSHOT", messages=messages)
+    path = write_trace(tmp_path, STARTED, snapshot, FINISHED, body=body)
+
+    code, out, _ = view(capsys, path, "--full")
+    assert code == 0
+    [row] = [s for s in rows(out, "MESSAGES_SNAPSHOT") if s.split()[0] == "4"]
+    assert row.endswith("3 messages: user, assistant, tool")
+    assert not [real for real in ("msg-user", "msg-asks", "msg-result", "call-abc") if real in out]
+    assert '"id": "tc1"' in out and '"toolCallId": "tc1"' in out
+    assert out.count('"id": "m1"') == 2, "the user message has one name, in request and snapshot"
+
+    # A nested id never takes the number of a message that events name.
+    text = event("TEXT_MESSAGE_START", messageId="msg-reply")
+    code, out, _ = view(capsys, write_trace(tmp_path, STARTED, text, body=body), "--full")
+    [row] = rows(out, "TEXT_MESSAGE_START")
+    assert row.split()[-1] == "m1" and '"id": "m2"' in out
+
+
+def test_unanswered_request_is_not_a_broken_connection(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The order the tap writes when the subject does not answer.
+    closed: Record = {"dir": "tap", "kind": "upstream-closed", "clean": False}
+    none: Record = {"dir": "tap", "kind": "no-response", "status": 502, "reason": "OSError"}
+    code, out, err = view(capsys, write_trace(tmp_path, head=closed, tail=(none,)))
+    assert (code, err) == (0, "")
+    assert "no response from the subject (OSError)" in out
+    assert "broke" not in out and "rejected" not in out
+    assert out.splitlines()[-1].startswith("no response (")
+
+
+def test_request_body_that_is_not_utf8(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    path = write_trace(tmp_path, STARTED, FINISHED)
+    records = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()]
+    del records[1]["body"]
+    records[1]["b64"] = base64.b64encode(b'{"a":"\xff\x1b"}').decode()
+    path.write_text("".join(json.dumps(r) + "\n" for r in records), encoding="utf-8")
+    for flags in ([], ["--full"]):
+        code, out, err = view(capsys, path, *flags)
+        assert (code, err) == (0, ""), flags
+        assert "request:  POST /agentic_chat  (body is not UTF-8)" in out
+        assert "\x1b" not in out and out.splitlines()[-1] == "complete"
+    assert "\\xff\\x1b" in out, "--full shows the bytes, escaped"
