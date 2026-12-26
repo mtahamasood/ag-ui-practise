@@ -1,0 +1,26 @@
+{
+  "runs": [
+    {
+      "path": "/agentic_chat",
+      "headers": {
+        "accept": "text/event-stream"
+      },
+      "body": {
+        "threadId": "thread-backend-tool",
+        "runId": "run-backend-tool",
+        "protocolVersion": "1.0",
+        "state": {},
+        "messages": [
+          {
+            "id": "msg-backend-tool-1",
+            "role": "user",
+            "content": "backend_tool"
+          }
+        ],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {}
+      }
+    }
+  ]
+}
