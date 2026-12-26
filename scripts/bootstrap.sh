@@ -6,8 +6,9 @@ set -euo pipefail
 usage() {
   echo "usage: scripts/bootstrap.sh"
   echo "  Takes no arguments. Needs git, uv and Python 3.12 or newer. Fetches the pinned"
-  echo "  vendor/ag-ui submodule (shallow) if it is not checked out, runs 'uv sync --frozen' and"
-  echo "  installs the pre-push hook. Safe to run again."
+  echo "  vendor/ag-ui submodule (shallow) if it is not checked out, runs 'uv sync --frozen' for the"
+  echo "  lab and for the subject server (.venv-subject/) and installs the pre-push hook. Safe to"
+  echo "  run again."
 }
 case "${1:-}" in
   "") ;;
@@ -42,6 +43,10 @@ got="$(git -C "$sub" rev-parse --verify -q HEAD)" ||
   fail "$sub is at $got, not the pinned $pin; to go back to the pin run: git submodule update --init --depth 1 $sub"
 
 uv sync --frozen
+# The subject server (P1-D1): its own lock, into a lab-owned environment. No bytecode, so the
+# submodule stays clean.
+UV_PROJECT_ENVIRONMENT="$PWD/.venv-subject" PYTHONDONTWRITEBYTECODE=1 uv sync --frozen --no-dev \
+  --project "$sub/integrations/server-starter-all-features/python/examples"
 scripts/install-pre-push.sh
 
 echo "bootstrap: ok. Next: scripts/gate.sh checks the lab, and scripts/your-turn.sh 00 runs the warm-up."

@@ -17,6 +17,7 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP = ROOT / "scripts" / "bootstrap.sh"
+STARTER = "vendor/ag-ui/integrations/server-starter-all-features/python/examples"
 
 
 def script(path: Path, body: str) -> None:
@@ -27,7 +28,8 @@ def script(path: Path, body: str) -> None:
 
 def clean_env() -> dict[str, str]:
     """No GIT_* from a calling hook, no user or system git config, local submodules allowed."""
-    env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
+    drop = ("GIT_", "UV_PROJECT_ENVIRONMENT", "PYTHONDONTWRITEBYTECODE")
+    env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
     env.update(
         GIT_CONFIG_GLOBAL=os.devnull,
         GIT_CONFIG_NOSYSTEM="1",
@@ -107,7 +109,8 @@ def lab(tmp_path: Path) -> Lab:
 
     fake = tmp_path / "bin"
     uv_log = tmp_path / "uv.log"
-    script(fake / "uv", f'echo "$PWD|$*" >> "{uv_log}"\n')
+    logged = "$PWD|$*|${UV_PROJECT_ENVIRONMENT:-}|${PYTHONDONTWRITEBYTECODE:-}"
+    script(fake / "uv", f'echo "{logged}" >> "{uv_log}"\n')
     return Lab(clone, pin, fake, uv_log, hook_log)
 
 
@@ -128,7 +131,10 @@ def test_fresh_clone_succeeds(lab: Lab) -> None:
     sub = lab.clone / "vendor" / "ag-ui"
     assert git(sub, "rev-parse", "HEAD") == lab.pin
     assert git(sub, "rev-parse", "--is-shallow-repository") == "true"
-    assert lab.uv_log.read_text().splitlines() == [f"{lab.clone}|sync --frozen"]
+    assert lab.uv_log.read_text().splitlines() == [
+        f"{lab.clone}|sync --frozen||",
+        f"{lab.clone}|sync --frozen --no-dev --project {STARTER}|{lab.clone}/.venv-subject|1",
+    ]
     assert lab.hook_log.read_text().splitlines() == ["args=0"]
     assert "scripts/gate.sh" in done.stdout.strip().splitlines()[-1]
 
