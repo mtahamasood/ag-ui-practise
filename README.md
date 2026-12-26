@@ -33,18 +33,21 @@ scripts/gate.sh
 
 ## Your turn
 
-The warm-up asks you to build the input that starts an AG-UI run. Read
-[exercises/00-warmup/README.md](exercises/00-warmup/README.md), then work on your own
-branch:
+| Exercise | You write | Guide |
+| --- | --- | --- |
+| 00 | the input that starts an AG-UI run | [exercises/00-warmup/README.md](exercises/00-warmup/README.md) |
+| 01 | a check that rejects a broken event stream | [exercises/01-wire/README.md](exercises/01-wire/README.md) |
+
+Read the exercise's guide, then work on your own branch, one per exercise (`turn/00`, `turn/01`).
+If you are not already on it:
 
 ```bash
 git switch -c turn/00
 scripts/your-turn.sh 00
 ```
 
-`scripts/your-turn.sh 00` runs the exercise's tests and prints a pass/fail summary. On
-`main` the exercise is a stub, so the tests fail until you write the code. Keep your work on
-a `turn/NN` branch.
+`scripts/your-turn.sh NN` runs that exercise's tests and prints a pass/fail summary. On `main`
+the exercises are stubs, so the tests fail until you write the code.
 
 Reference answers live only on the `solutions` branch. Look there only after you have tried.
 

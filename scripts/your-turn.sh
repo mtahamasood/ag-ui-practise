@@ -17,7 +17,9 @@ if [[ ${#folders[@]} -ne 1 ]]; then
 fi
 
 export PYTHONDONTWRITEBYTECODE=1
-if uv run --frozen pytest -q -p no:cacheprovider "${folders[0]}"; then
+# No caret lines under each traceback frame: a stub's failures should fit a screen.
+export PYTHONNODEBUGRANGES=1
+if uv run --frozen pytest -q --tb=short -p no:cacheprovider "${folders[0]}"; then
   echo "your-turn $number: PASS"
 else
   echo "your-turn $number: FAIL"
