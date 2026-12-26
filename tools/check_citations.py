@@ -1,8 +1,11 @@
 """G5: every `vendor:<path>:<line>` "fragment" citation resolves in the checked-out pin.
 
 `vendor:` is vendor/ag-ui/ (bootstrap checks the pin). The fragment is at least 6 characters,
-verbatim on that line; `\\"` stands for a quote. A span of the same shape with any other root is
-a finding. Scanned: the text files of README.md, docs, tap, agents, clients and exercises.
+verbatim on that line; `\\"` stands for a quote. The quoted fragment may follow on the next line,
+behind `#`, `//`, `>` or `*`. A span of the same shape with any other root is a finding, and so is
+any other backtick span that starts `vendor:` (the bare root name `vendor:` excepted). To show
+the format as a placeholder, write `<root>:<path>:<line>`. Scanned: the text files of README.md,
+docs, tap, agents, clients and exercises.
 
 Usage: python3 tools/check_citations.py [repo-root]
 """
@@ -14,7 +17,10 @@ import re
 import sys
 from pathlib import Path
 
-CITATION = re.compile(r'`([A-Za-z0-9_-]+):([^`\s:]+):(\d+)`\s+"((?:[^"\\]|\\.)*)"')
+# Between the span and its fragment: blanks, or one line break and a comment or quote prefix.
+GAP = r"(?:[ \t]+|[ \t]*\n[ \t]*(?:(?:#|//|>|\*)+[ \t]*)*)"
+CITATION = re.compile(r'`([A-Za-z0-9_-]+):([^`\s:]+):(\d+)`' + GAP + r'"((?:[^"\\]|\\.)*)"')
+ATTEMPT = re.compile(r"`(?=vendor:(?!`))")
 ROOT_NAME = "vendor"
 PIN = "vendor/ag-ui"
 SCANNED = ("README.md", "docs", "tap", "agents", "clients", "exercises")
@@ -68,6 +74,19 @@ def _problem(root: Path, prefix: str, rel: str, line_no: int, fragment: str) -> 
     return None
 
 
+def check_form(label: str, text: str) -> list[str]:
+    """Each backtick span starting `vendor:` that is not a well-formed citation."""
+    cited = [m.span() for m in CITATION.finditer(text)]
+    errors: list[str] = []
+    for m in ATTEMPT.finditer(text):
+        if any(start <= m.start() < end for start, end in cited):
+            continue
+        number = text.count("\n", 0, m.start()) + 1
+        shown = text[m.start() :].split("\n", 1)[0][:60]
+        errors.append(f"{label}:{number}: malformed citation: {shown}")
+    return errors
+
+
 def check_text(root: Path, label: str, text: str) -> tuple[int, list[str]]:
     errors: list[str] = []
     count = 0
@@ -91,10 +110,11 @@ def check(root: Path) -> tuple[int, list[str]]:
             continue  # binary: an image, not text
         label = str(f.relative_to(root))
         try:
-            text = data.decode("utf-8")
+            text = data.decode("utf-8").replace("\r\n", "\n")
         except UnicodeDecodeError:
             errors.append(f"{label}: not valid UTF-8, citations cannot be checked")
             continue
+        errors += check_form(label, text)
         if not checked_out:
             total += len(CITATION.findall(text))
             continue

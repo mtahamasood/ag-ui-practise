@@ -110,3 +110,53 @@ def test_lesson_template_cites_a_real_line() -> None:
     template = ROOT / "docs" / "lesson-template.md"
     count, errors = check_citations.check_text(ROOT, template.name, template.read_text("utf-8"))
     assert count >= 1 and errors == []
+
+
+def span(body: str) -> str:
+    return "`" + body + "`"
+
+
+GOOD = span("vendor:" + "spec/s.json:2")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        span("vendor:" + "spec/s.json:999999"),
+        span("vendor:" + "spec/s.json:1-3") + ' "RUN_STARTED"',
+        span("vendor:" + "spec/nope.json") + ' "RUN_STARTED"',
+        span("vendor:" + "spec/a b.json:2") + ' "RUN_STARTED"',
+        GOOD + " \u201cRUN_STARTED\u201d",
+        GOOD + " " + span("RUN_STARTED"),
+        GOOD + ', "RUN_STARTED"',
+        "**" + GOOD + '** "RUN_STARTED"',
+        GOOD + '\n\n"RUN_STARTED"',
+        "`" + GOOD + '` "RUN_STARTED"',
+        "`vendor:" + 'spec/s.json:2 "RUN_STARTED"',
+    ],
+)
+@pytest.mark.parametrize("pinned", [True, False])
+def test_malformed_citation_is_a_finding_with_its_line(
+    tmp_path: Path, bad: str, pinned: bool
+) -> None:
+    root = make_repo(tmp_path, "intro\n" + bad + "\n")
+    if not pinned:
+        (root / "vendor" / "ag-ui" / "spec" / "s.json").unlink()
+        (root / "vendor" / "ag-ui" / "spec").rmdir()
+    total, errors = check_citations.check(root)
+    assert total == 0 and len(errors) == 1
+    assert errors[0].startswith("docs/x.md:2: ") and "malformed citation" in errors[0]
+
+
+@pytest.mark.parametrize("lead", ["\n", "\n> ", "\n    # ", "\r\n// ", "\n * "])
+def test_citation_wrapped_in_a_comment_or_quote_is_checked(tmp_path: Path, lead: str) -> None:
+    root = make_repo(tmp_path, f'# {GOOD}{lead}"RUN_STARTED"\n')
+    assert check_citations.check(root) == (1, [])
+    (root / "docs" / "x.md").write_text(f'# {GOOD}{lead}"NOT_THERE"\n', encoding="utf-8")
+    errors = check_citations.check(root)[1]
+    assert len(errors) == 1 and "not on line" in errors[0]
+
+
+def test_bare_root_name_and_placeholder_spelling_are_not_citations(tmp_path: Path) -> None:
+    doc = f"The {span('vendor:')} root: {span('<root>:<path>:<line>')} \"fragment\"\n"
+    assert check_citations.check(make_repo(tmp_path, doc)) == (0, [])
