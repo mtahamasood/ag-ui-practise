@@ -1,0 +1,25 @@
+{
+  "runs": [
+    {
+      "path": "/agentic_chat",
+      "headers": {
+        "accept": "text/event-stream"
+      },
+      "body": {
+        "threadId": "thread-bad-input",
+        "protocolVersion": "1.0",
+        "state": {},
+        "messages": [
+          {
+            "id": "msg-bad-input-1",
+            "role": "user",
+            "content": "hello"
+          }
+        ],
+        "tools": [],
+        "context": [],
+        "forwardedProps": {}
+      }
+    }
+  ]
+}
