@@ -122,6 +122,44 @@ Write `make_run_input` (P0-D3). Read `vendor/ag-ui/docs/spec/1.0/basic/run-input
 
 ## Result
 
-Status: open
+Status: built and reviewed 2026-12-27; closing on CI
 
-Accepted limits: none yet.
+- **Build:** five `global-builder` agents on Sonnet in parallel worktrees, over a shared base
+  commit (`b8e73bc`). The owner asked for a controller session with parallel agents.
+- **Review:** one round, `global-adversarial-reviewer` on Opus, effort high: 0 blockers,
+  4 majors, 13 minors. All four majors are fixed, with tests for the three in `tools/`:
+  - G6 missed events saved as JSONL, JSON arrays and UTF-16 files.
+  - G4 skipped malformed run and expect blocks in silence.
+  - G5 skipped malformed citations in silence.
+  - A pull request from `turn/NN` or `solutions` into `main` passed with the answer in it.
+- **Gate time (C10):** GATE_TIME on the owner's machine, with other work running.
+
+Departures from this spec, decided by the controller under the owner's 2026-12-27 instruction
+to decide high-confidence, low-risk points and log them:
+
+- **G7 has a third mode.** `AGUI_LAB_EXERCISES=turn` prints the results and enforces nothing,
+  and CI sets it on `turn/*`. Reason: otherwise solving an exercise turns the owner's own
+  branch red. A pull request is judged by its target branch, so `main` stays strict.
+- **CI checks out without the submodule**, and `bootstrap.sh` fetches it. Reason: every CI run
+  then tests the fresh-clone path.
+- **G8 takes `--phases` and lists built phases only.** Reason: the phase 1 spec names tests
+  that do not exist until it is built. Phase 1 adds itself to the list in `gate.sh`.
+- **uv uses the `python3` on `PATH` and never downloads one** (`pyproject.toml`). Reason: uv
+  had picked a managed 3.15 while bootstrap checked 3.12, and law 3 forbids fetching a
+  runtime.
+- **`.gitignore` has `/runs/`, not `runs/`.** Reason: the bare form would also hide
+  `tests/fixtures/runs/`, which phase 1 commits.
+- **Placeholders for the citation format are written `<root>:<path>:<line>`** in scanned
+  files, because G5 now fails every malformed `vendor:` span.
+
+Accepted limits:
+
+- In CI, G6 checks the tip only, so a trace added and removed within one push is caught by the
+  pre-push hook but not by CI.
+- G6 does not scan commit or tag messages, tags on blobs or trees, or UTF-16 without a BOM.
+- gitleaks probably misses a secret added in a merge resolution. G6's own patterns cover merges.
+- A trace in `tests/fixtures/` must open with a synthetic marker record, but a raw SSE capture
+  there is not checked for one.
+- An exported `CDPATH` can mislead the scripts' `cd`.
+- Bootstrap stops when a pre-push hook that is not ours is already installed.
+- One exercise 00 test accepts a weak choice of message id.
