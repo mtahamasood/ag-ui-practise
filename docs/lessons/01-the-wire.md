@@ -20,9 +20,13 @@ Five words come first.
   message.
 - **Thread**: a conversation. It can hold many runs.
 - **SSE** (server-sent events): a plain-text format in which a server sends a series of
-  messages, called events. Each event is one or more lines of text, and a blank line ends it.
+  **blocks**. A block is one or more lines of text, and a blank line ends it. Each line is a
+  **field**, written `name: value`, such as `data: hi`.
 
-AG-UI is the protocol that says which events a producer sends, and what they mean.
+AG-UI is the protocol that says which **events** a producer sends, and what they mean. An
+event is one JSON object with a `type`. Over SSE, each event travels in the `data` field of
+one block. In this lesson, "event" always means the AG-UI event, and "block" means the SSE
+lines around it.
 
 In this lesson the producer is AG-UI's own starter server, a small Python program with no
 language model in it. It gives scripted answers, so you can predict them.
@@ -33,7 +37,7 @@ Write your answers down before you run anything. The consumer sends one message,
 
 1. How many HTTP requests and responses does one run take?
 2. How does the consumer know the run is over?
-3. Is one SSE event always one network read?
+3. Is one event always one network read?
 4. What happens when the request has no `runId`?
 
 ## Run
@@ -107,7 +111,8 @@ $ python3 -m tap.show "$(ls runs/*-hello/trace.jsonl | tail -n 1)" --full --real
 | `state` | data the two sides share; empty here |
 | `forwardedProps` | anything else the application wants to pass on |
 
-The `accept: text/event-stream` header says the consumer wants the answer as SSE.
+The `accept: text/event-stream` header says the consumer wants the answer as SSE. The starter
+answers with SSE whatever this header says, as *Read the source* shows.
 
 ### The response
 
@@ -115,6 +120,10 @@ The second line of the trace is the start of the answer: status `200`, and the c
 `text/event-stream`. The body is not there yet. It arrives a piece at a time.
 
 ### The events
+
+The viewer reads the trace. A **trace record** is one line of the trace file, and `seq`
+numbers the records from 0. Record 0 is the tap starting, record 1 is your request and record
+2 is the status and headers of the answer. So the first event is in record 3.
 
 Without `--real-ids`, the viewer renames long ids to short ones: `t1` for the thread, `r1`
 for the run, `m1` for a message. Ids are opaque strings, so only "same or different" matters.
@@ -173,8 +182,11 @@ The viewer adds a mark when chunks and events do not line up:
 - `[split: chunks 3-4]`: the event began in one chunk and ended in a later one.
 - `[2 events in this chunk]`: one read brought two events.
 
+The marks show the reads made by the tap, not the reads your own consumer would make. The
+tap reads into a buffer of a fixed size, so it can split a large block that was sent whole.
+
 On your own machine you will probably see neither mark. Nothing promises that, and the last
-experiment shows what the reader must do.
+experiment shows what a reader must do.
 
 ## Read the source
 
@@ -184,8 +196,12 @@ The starter's chat handler receives the input already parsed. The type on the ar
 the web framework check the JSON before the handler runs:
 `vendor:integrations/server-starter-all-features/python/examples/example_server/agentic_chat.py:31` "input_data: RunAgentInput"
 
-It makes an encoder from the consumer's `accept` header:
+It makes an encoder and hands it the consumer's `accept` header:
 `vendor:integrations/server-starter-all-features/python/examples/example_server/agentic_chat.py:37` "encoder = EventEncoder(accept=accept_header)"
+
+At this version the encoder ignores it. Its set-up takes `accept` and then does nothing
+(`pass`), so the header changes nothing in this server:
+`vendor:sdks/python/ag_ui/encoder/encoder.py:13` "def __init__(self, accept: str = None):"
 
 Every event is built as a Python object, encoded and `yield`ed. A `yield` hands one piece to
 the web server, which can send it at once. The first one declares the producer's version:
@@ -197,15 +213,9 @@ the web server, which can send it at once. The first one declares the producer's
 The pauses you saw in the `ms` column are written into the script:
 `vendor:integrations/server-starter-all-features/python/examples/example_server/agentic_chat.py:116` "await asyncio.sleep(0.3)"
 
-The encoder sets the content type of the response:
-`vendor:sdks/python/ag_ui/encoder/encoder.py:20` "return \"text/event-stream\""
-
-This one line is the whole of SSE as a producer writes it. It is `data: `, the event as
-JSON, and a blank line:
+This one line is the whole of SSE as this producer writes it. It is one `data` field
+holding the event as JSON, then a blank line:
 `vendor:sdks/python/ag_ui/encoder/encoder.py:36` "return f\"data: {event.model_dump_json(by_alias=True)}\\n\\n\""
-
-`by_alias=True` is why Python's `run_id` travels as `runId`:
-`vendor:sdks/python/ag_ui/_generated/models.py:46` "alias_generator=to_camel,"
 
 The spec says the same from the protocol's side:
 `vendor:docs/spec/1.0/basic/transports/http-sse.mdx:23` "Each SSE event's `data` payload is exactly one protocol event"
@@ -217,9 +227,16 @@ file `vendor/ag-ui/docs/spec/1.0/<page>.mdx`.
 
 Change one thing at a time. Guess what you will see, then look.
 
+The walkthrough has notes for these recordings too. Add
+`--explain docs/walkthrough/01-the-wire.md#frontend-tool` to the viewer command, or
+`#backend-tool` or `#bad-input`.
+
+A **tool call** is the agent asking for a named function to be run, with some arguments.
+
 ### A tool the application must run
 
 Here the message is `tool`, and the request lists a tool that changes the page background.
+Add `--full` to see that message, the `tools` list and the arguments in full.
 
 <!-- run -->
 ```console
@@ -235,7 +252,7 @@ TOOL_CALL_START
 The agent asks for the tool and the run ends. It never says whether the background changed.
 That is the application's job. Phase 4 of this lab follows the call further.
 
-### A tool the agent ran itself
+### A tool on the agent's side
 
 <!-- run -->
 ```console
@@ -248,8 +265,16 @@ $ python3 -m tap.show "$(ls runs/*-backend-tool/trace.jsonl | tail -n 1)" --full
 "type": "MESSAGES_SNAPSHOT",
 ```
 
-One event carries a list of whole messages, including the call and its result. `--real-ids`
-is used here so that you can match the call's `id` with the result's `toolCallId`.
+This trace has no `TOOL_CALL` events. It has one `MESSAGES_SNAPSHOT`. A **snapshot** is a
+full copy of something at one moment, sent in one event instead of piece by piece. This one
+is a copy of the conversation: your message, an assistant message with a call to
+`lookup_weather`, and a tool message with the result. `--full` shows their contents.
+
+No weather tool runs. The starter writes the call and the result itself:
+`vendor:integrations/server-starter-all-features/python/examples/example_server/agentic_chat.py:207` "content=\"The weather in San Francisco is sunny.\","
+
+`--real-ids` is used here so that you can match the call's `id` with the result's
+`toolCallId`.
 
 ### A request the server refuses
 
@@ -320,8 +345,10 @@ print(s.feed(b"\"RUN_FINISHED\"}\n\n", 2))'
 [Block(data='{"type":"RUN_FINISHED"}', ignored=(), first_chunk=1, last_chunk=2)]
 ```
 
-The first half gives nothing back. The reader keeps it and waits for the blank line. The
-reader is in [`tap/sse.py`](../../tap/sse.py), and it is short.
+The second argument of `feed` is the number of the chunk. The first half gives nothing back.
+The reader keeps it and waits for the blank line. Then it returns a `Block`: `data` is the
+value of the `data` field, `ignored` holds any other lines, and `first_chunk` and
+`last_chunk` say where the block's data began and ended. The reader is in [`tap/sse.py`](../../tap/sse.py), and it is short.
 
 ## Your turn
 
@@ -343,7 +370,7 @@ $ scripts/your-turn.sh 01
    you look for before you call the run a success?
 2. You join the `delta` values of one message. Which events do they come from, and in what
    order?
-3. Your program reads the network and gets half a line of a `data:` field. What should it do?
+3. Your program reads the network and gets half a line of a `data` field. What should it do?
 4. Why can a refused request not report its problem as an event?
 5. In the `frontend-tool` run, who is expected to change the background?
 
@@ -356,8 +383,9 @@ $ scripts/your-turn.sh 01
 2. An event says so: `RUN_FINISHED`, or `RUN_ERROR` when the run failed. A `200` status or a
    closed connection does not say it.
    `vendor:docs/spec/1.0/basic/transports/index.mdx:51` "A consumer whose stream ends without a terminal event"
-3. No. A read can bring part of an event, one event or several. Only the blank line ends an
-   event. Your trace may have shown one event per chunk, but nothing promises it.
+3. No. A read can bring part of a block, one block or several. Only the blank line ends a
+   block, and so the event in it. Your trace may have shown one event per chunk, but nothing
+   promises it.
 4. The server answers with an HTTP error, here `422`, and a JSON body. No run starts and no
    events are sent.
    `vendor:docs/spec/1.0/basic/transports/http-sse.mdx:43` "is an HTTP error status"
