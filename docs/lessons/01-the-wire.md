@@ -172,6 +172,8 @@ $ python3 -m tap.show "$(ls runs/*-hello/trace.jsonl | tail -n 1)" --explain doc
 complete
 ```
 
+A note that fits many events is printed once. After that the viewer prints `(same note)`.
+
 ### Framing marks
 
 The network delivers the body in **chunks**. One chunk is what one read returned. The `seq`
@@ -257,12 +259,12 @@ That is the application's job. Phase 4 of this lab follows the call further.
 <!-- run -->
 ```console
 $ scripts/record.sh backend-tool
-$ python3 -m tap.show "$(ls runs/*-backend-tool/trace.jsonl | tail -n 1)" --full --real-ids
+$ python3 -m tap.show "$(ls runs/*-backend-tool/trace.jsonl | tail -n 1)" --full
 ```
 
 <!-- expect -->
 ```text
-"type": "MESSAGES_SNAPSHOT",
+3 messages: user, assistant, tool
 ```
 
 This trace has no `TOOL_CALL` events. It has one `MESSAGES_SNAPSHOT`. A **snapshot** is a
@@ -273,8 +275,7 @@ is a copy of the conversation: your message, an assistant message with a call to
 No weather tool runs. The starter writes the call and the result itself:
 `vendor:integrations/server-starter-all-features/python/examples/example_server/agentic_chat.py:207` "content=\"The weather in San Francisco is sunny.\","
 
-`--real-ids` is used here so that you can match the call's `id` with the result's
-`toolCallId`.
+Match the call's `id` with the result's `toolCallId`: both show as `tc1`.
 
 ### A request the server refuses
 
@@ -306,6 +307,8 @@ $ python3 -m tap.show "$(ls runs/*-cut/trace.jsonl | tail -n 1)"
 
 <!-- expect -->
 ```text
+the tap cut the stream after the 3rd event (--cut-after 3)
+
 truncated (stream ended without RUN_FINISHED or RUN_ERROR)
 ```
 
