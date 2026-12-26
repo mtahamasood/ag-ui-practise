@@ -17,6 +17,9 @@ dev = [
 
 [tool.uv]
 package = false
+# Use the python3 on PATH, which bootstrap checks; never fetch a runtime (mission law 3).
+python-preference = "only-system"
+python-downloads = "never"
 
 [tool.ruff]
 line-length = 100
