@@ -7,7 +7,9 @@ re-chunked, one chunk per read, and every connection is closed after its respons
 
 Recorded: the request (with its body), the response head, the body as read after transfer
 decoding, and how the stream ended: exactly one of `upstream-closed` (the upstream ended it,
-whether complete or broken), `client-closed` (the client hung up first) or `cut`.
+with `clean`
+false if it broke off), `client-closed` (the client hung up first) or `cut`. A 502 the tap makes up because the
+upstream sent no response is recorded as `no-response`, never as a response.
 Not recorded: the values of credential headers, chunk sizes and trailers, TCP boundaries, and
 SSE events as such (turning chunks into events is the viewer's job).
 
@@ -17,6 +19,7 @@ Ported from mcps-practise tap/http.py at 01ed03a (HTTP mode), cut down to one PO
 from __future__ import annotations
 
 import base64
+import codecs
 import http.client
 import http.server
 import json
@@ -97,6 +100,7 @@ class EventCounter:
         self._line = bytearray()
         self._has_data = False
         self._after_cr = False
+        self._first_line = True
 
     def end_of_last(self, piece: bytes) -> int | None:
         """How much of `piece` completes event number `wanted`, or None if it does not."""
@@ -107,9 +111,14 @@ class EventCounter:
             self._after_cr = byte == ord("\r")
             if byte not in b"\r\n":
                 self._line.append(byte)
-            elif self._line:
-                self._has_data = self._has_data or self._line.startswith(b"data:")
-                self._line.clear()
+                continue
+            line = bytes(self._line)
+            self._line.clear()
+            if self._first_line:
+                line = line.removeprefix(codecs.BOM_UTF8)  # a stream may open with one
+                self._first_line = False
+            if line:
+                self._has_data = self._has_data or line.startswith(b"data:")
             elif self._has_data:
                 self._has_data = False
                 self._count += 1
@@ -160,16 +169,24 @@ class Exchange(http.server.BaseHTTPRequestHandler):
         if "Transfer-Encoding" in self.headers:
             self.send_error(411)  # AG-UI clients send a Content-Length
             return
-        length = int(self.headers.get("Content-Length") or 0)
+        declared = self.headers.get("Content-Length", "0").strip()
+        if not (declared.isascii() and declared.isdigit()):
+            self.send_error(400, "Bad Content-Length")
+            return
+        length = int(declared)
         body = self.rfile.read(length)
         headers: Headers = self.headers.items()
+        try:
+            recorded = {"body": body.decode("utf-8")}
+        except UnicodeDecodeError:
+            recorded = {"b64": base64.b64encode(body).decode("ascii")}
         self.server.trace.head(
             "c2s",
             "request",
             headers,
             method=self.command,
             path=self.path,
-            body=body.decode("utf-8", "replace"),
+            **recorded,
         )
         if len(body) < length:
             self.end("client-closed")
@@ -221,10 +238,11 @@ class Exchange(http.server.BaseHTTPRequestHandler):
             watch.start()
             response = conn.getresponse()
             self.respond(response)
-        except (OSError, ValueError, http.client.HTTPException):
+        except (OSError, ValueError, http.client.HTTPException) as problem:
             # No response head from the upstream: the client has been sent nothing yet.
-            if self.end("upstream-closed"):
-                self.bad_gateway()
+            if self.end("upstream-closed", clean=False):
+                # The type only: the message can quote a header value.
+                self.bad_gateway(type(problem).__name__)
         finally:
             if watch:
                 try:
@@ -233,10 +251,8 @@ class Exchange(http.server.BaseHTTPRequestHandler):
                     pass
                 watch.join()
 
-    def bad_gateway(self) -> None:
-        self.server.trace.head(
-            "s2c", "response", [("Content-Length", "0")], status=502, reason="Bad Gateway"
-        )
+    def bad_gateway(self, why: str) -> None:
+        self.server.trace.record("tap", "no-response", status=502, reason=why)
         try:
             self.send_response_only(502, "Bad Gateway")
             self.send_header("Content-Length", "0")
@@ -255,7 +271,7 @@ class Exchange(http.server.BaseHTTPRequestHandler):
         sized = not response.chunked and response.getheader("Content-Length") is not None
         chunked = has_body and not sized and self.request_version != "HTTP/1.0"
         if not has_body or response.length == 0:
-            self.end("upstream-closed")
+            self.end("upstream-closed", clean=True)
         try:
             self.send_response_only(response.status, response.reason)
             for name, value in end_to_end(headers):
@@ -295,10 +311,10 @@ class Exchange(http.server.BaseHTTPRequestHandler):
             if keep is not None:
                 self.end("cut", after=self.server.cut_after)
             elif response.length == 0:
-                self.end("upstream-closed")  # this is the last piece
+                self.end("upstream-closed", clean=True)  # this is the last piece
             self.wfile.write(b"%x\r\n%b\r\n" % (len(data), data) if chunked else data)
             if keep is not None:
                 return
-        self.end("upstream-closed")
+        self.end("upstream-closed", clean=clean)
         if clean and chunked:
             self.wfile.write(b"0\r\n\r\n")
