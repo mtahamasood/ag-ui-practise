@@ -188,7 +188,7 @@ Status: built, reviewed and walked 2026-12-27; closing on CI
   - A trace with two runs got a wrong verdict.
 - **Learner walk:** `audits/learner-walk-01.md`. The walker could explain all four points of the
   objective, and passed exercise 01.
-- **Gate time:** GATE_TIME on the owner's machine, with other work running.
+- **Gate time:** 72 s on the owner's machine, with other work running.
 
 Exercise 00 was waived, not passed: on 2026-12-27 the owner asked for two agents to walk it as
 stand-ins, for their feedback to be used, and for the work to proceed without waiting. Both
@@ -215,4 +215,5 @@ Accepted limits:
   network's doing. The lesson says so.
 - JSON nested about 1,000 levels deep gives a traceback in the viewer.
 - An HTTP 200 with a content type other than `text/event-stream` is shown as rejected.
+- Under `--full`, the request's message in `hello` is numbered `m2` and the reply `m1`.
 - The names of upstream's streams give away whether they are fatal.
