@@ -19,9 +19,11 @@ from collections.abc import Iterable
 from pathlib import Path
 
 SECRETS = {
-    "GitHub token": re.compile(r"gh[opsu]_[A-Za-z0-9]{30,}"),
+    "GitHub token": re.compile(r"gh[oprsu]_[A-Za-z0-9]{30,}"),
     "GitHub fine-grained token": re.compile(r"github_pat_[A-Za-z0-9_]{30,}"),
-    "API key": re.compile(r"sk-[A-Za-z0-9_-]{20,}"),  # OpenAI and Anthropic (sk-ant-) shapes
+    "Hugging Face token": re.compile(r"hf_[A-Za-z0-9]{30,}"),
+    # OpenAI and Anthropic (sk-ant-) shapes. Not inside a word (risk-...), but after \n, \r, \t.
+    "API key": re.compile(r"(?:(?<![A-Za-z0-9])|(?<=\\[nrt]))sk-[A-Za-z0-9_-]{20,}"),
     "AWS access key": re.compile(r"AKIA[0-9A-Z]{16}"),
     "Slack token": re.compile(r"xox[abprs]-[A-Za-z0-9-]{10,}"),
     "private key": re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
@@ -33,6 +35,7 @@ ENV_KEY = re.compile(
     re.M,
 )
 ENV_WINDOW = 4000
+ENV_FILES = (".env", ".envrc", "local.env")
 DIRECTIONS = ("c2s", "s2c", "tap")
 EVENT_TYPE = re.compile(r"[A-Z]+(?:_[A-Z]+)*")
 SSE_FIELDS = ("data:", "event:", "id:", "retry:", ":")
@@ -41,12 +44,36 @@ FIXTURES = "tests/fixtures/"
 ZERO = "0" * 40
 
 
-def _json_object(line: str) -> dict[str, object]:
+def _decode(data: bytes) -> str:
+    """Text by byte-order mark, else UTF-8. A bad byte never hides the rest of the file."""
+    if data.startswith((b"\xff\xfe\0\0", b"\0\0\xfe\xff")):
+        encoding = "utf-32"
+    elif data.startswith((b"\xff\xfe", b"\xfe\xff")):
+        encoding = "utf-16"
+    else:
+        encoding = "utf-8-sig"
+    return data.decode(encoding, errors="replace")
+
+
+def _load(text: str) -> object:
     try:
-        value = json.loads(line)
+        return json.loads(text)
     except (ValueError, RecursionError):
-        return {}
-    return value if isinstance(value, dict) else {}
+        return None
+
+
+def _records(text: str, lines: list[str]) -> list[dict[str, object]]:
+    """The JSON objects of a file, read whole or else line by line, with lists flattened."""
+    whole = _load(text)
+    pending = [whole] if whole is not None else [_load(line) for line in lines]
+    records: list[dict[str, object]] = []
+    while pending:
+        value = pending.pop(0)
+        if isinstance(value, list):
+            pending[:0] = value
+        elif isinstance(value, dict):
+            records.append(value)
+    return records
 
 
 def _has_env_dump(text: str) -> bool:
@@ -62,15 +89,19 @@ def _is_trace_shaped(records: list[dict[str, object]]) -> bool:
     return any({"seq", "t_ns", "dir"} <= r.keys() and r["dir"] in DIRECTIONS for r in records)
 
 
+def _is_run(records: Iterable[object]) -> bool:
+    """Two or more AG-UI events, one of them the start of a run."""
+    types = [str(r.get("type", "")) for r in records if isinstance(r, dict)]
+    events = [t for t in types if EVENT_TYPE.fullmatch(t)]
+    return len(events) >= 2 and "RUN_STARTED" in events
+
+
 def _is_sse_capture(lines: list[str]) -> bool:
     """A raw AG-UI stream: a run's events, in a file that is mostly SSE lines (not prose)."""
     filled = [line for line in lines if line.strip()]
-    types = [
-        str(_json_object(line[5:]).get("type", "")) for line in filled if line.startswith("data:")
-    ]
-    events = [t for t in types if EVENT_TYPE.fullmatch(t)]
+    events = [_load(line[5:]) for line in filled if line.startswith("data:")]
     framing = sum(line.startswith(SSE_FIELDS) for line in filled)
-    return len(events) >= 2 and "RUN_STARTED" in events and framing * 2 > len(filled)
+    return _is_run(events) and framing * 2 > len(filled)
 
 
 def check_file(path: str, data: bytes) -> list[str]:
@@ -79,13 +110,13 @@ def check_file(path: str, data: bytes) -> list[str]:
     parts = path.split("/")
     if parts[0] == "runs":
         problems.append(f"{path}: tracked file under runs/")
-    if parts[-1] == ".env" or parts[-1].startswith(".env."):
+    if parts[-1] in ENV_FILES or parts[-1].startswith(".env."):
         problems.append(f"{path}: tracked environment file")
     if path.lower().endswith(".gguf") or "models" in parts[:-1]:
         problems.append(f"{path}: tracked model file")
-    text = data.decode("utf-8", errors="replace")
+    text = _decode(data)
     lines = text.split("\n")
-    records = [r for r in map(_json_object, lines) if r]
+    records = _records(text, lines)
     if _is_trace_shaped(records):
         if not path.startswith(FIXTURES):
             problems.append(f"{path}: trace-shaped file outside {FIXTURES}")
@@ -93,6 +124,8 @@ def check_file(path: str, data: bytes) -> list[str]:
             problems.append(f"{path}: trace-shaped file does not open with the synthetic marker")
     if not path.startswith(FIXTURES) and _is_sse_capture(lines):
         problems.append(f"{path}: captured SSE stream outside {FIXTURES}")
+    if not path.startswith(FIXTURES) and _is_run(records):
+        problems.append(f"{path}: AG-UI events of a run outside {FIXTURES}")
     if _has_env_dump(text):
         problems.append(f"{path}: contains an environment dump")
     if HOME_PATH.search(text):
@@ -157,6 +190,10 @@ def check_commit(root: Path, commit: str) -> list[str]:
     return problems
 
 
+class UnknownRemoteTip(Exception):
+    """The remote's ref points at an object this repo does not have, so no range can be read."""
+
+
 def pushed_commits(root: Path, stdin: Iterable[str], remote: str) -> list[str]:
     commits: list[str] = []
     for line in stdin:
@@ -167,6 +204,11 @@ def pushed_commits(root: Path, stdin: Iterable[str], remote: str) -> list[str]:
         if local_sha == ZERO:
             continue
         if remote_sha != ZERO:
+            known = subprocess.run(
+                ["git", "-C", str(root), "cat-file", "-e", remote_sha], capture_output=True
+            )
+            if known.returncode:
+                raise UnknownRemoteTip(remote_sha)
             rev = [f"{remote_sha}..{local_sha}"]
         else:
             rev = [local_sha, "--not", f"--remotes={remote}"]
@@ -191,7 +233,16 @@ def main(argv: list[str]) -> int:
         )
         remote = args[1] if len(args) > 1 else "origin"
         problems: list[str] = []
-        for commit in pushed_commits(root, sys.stdin, remote):
+        try:
+            commits = pushed_commits(root, sys.stdin, remote)
+        except UnknownRemoteTip as tip:
+            print(
+                f"no-run-output: the remote tip {str(tip)[:10]} is not fetched; "
+                "run git fetch, then push again",
+                file=sys.stderr,
+            )
+            return 1
+        for commit in commits:
             problems += check_commit(root, commit)
         scope = "pushed commits"
     else:

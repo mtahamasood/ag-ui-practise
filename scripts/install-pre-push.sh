@@ -44,10 +44,15 @@ done <<<"$refs"
 HOOK
 )"
 
-# -L too: a dangling link is someone's hook, and writing would go through it.
+# Every version of our hook carries this line: keep it stable, so that old ones are upgraded.
+marker='# Installed by scripts/install-pre-push.sh'
+# -L too: a link is someone's hook, and writing would go through it.
 if { [ -e "$hook" ] || [ -L "$hook" ]; } && [ "$(cat "$hook" 2>/dev/null || true)" != "$body" ]; then
-  echo "install-pre-push: $hook exists and is different; not overwriting it" >&2
-  exit 1
+  if [ -L "$hook" ] || ! grep -q "^$marker" "$hook"; then
+    echo "install-pre-push: $hook exists and is different; not overwriting it" >&2
+    exit 1
+  fi
+  echo "install-pre-push: upgraded the older $hook" >&2
 fi
 printf '%s\n' "$body" > "$hook"
 chmod +x "$hook"

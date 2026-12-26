@@ -124,3 +124,57 @@ def test_clean_tree_and_this_repo_pass(tmp_path: Path) -> None:
 def test_usage_errors_exit_2(tmp_path: Path) -> None:
     for args in (["--bogus"], [str(tmp_path / "missing")], [str(tmp_path), "extra"]):
         assert main(["tool", *args]) == 2, args
+
+
+EVENTS = [{"type": "RUN_STARTED", "runId": "r1"}, {"type": "RUN_FINISHED", "runId": "r1"}]
+ENVELOPES = [json.loads(record("c2s")), json.loads(record("s2c"))]
+JSONL = "".join(json.dumps(e) + "\n" for e in EVENTS)
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        JSONL.encode(),
+        json.dumps(EVENTS, indent=2).encode(),
+        json.dumps(ENVELOPES).encode(),
+        json.dumps(ENVELOPES, indent=2).encode(),
+        (record("s2c") + "\n").encode("utf-16"),
+        (record("s2c") + "\n").encode("utf-8-sig"),
+        JSONL.encode("utf-16"),
+        SSE.encode("utf-16"),
+    ],
+    ids=["jsonl", "events", "array", "pretty", "utf16", "bom", "utf16-events", "utf16-sse"],
+)
+def test_other_forms_of_run_output_are_flagged(data: bytes) -> None:
+    assert check_file("docs/out.txt", data)
+
+
+def test_utf16_key_is_flagged() -> None:
+    assert check_file("docs/a.txt", KEYS["anthropic"].encode("utf-16"))
+
+
+def test_run_input_fixtures_and_a_single_event_stay_clean() -> None:
+    body = {"runId": "r1", "messages": [{"id": "m1", "role": "user", "content": "hi"}]}
+    run = {"path": "/agentic_chat", "headers": {}, "body": body}
+    for path in ("tests/fixtures/runs/hello.json", "docs/hello.json"):
+        assert check_file(path, json.dumps({"runs": [run, run]}, indent=2).encode()) == []
+    assert check_file("docs/one.json", json.dumps(EVENTS[0]).encode()) == []
+    assert check_file("tests/fixtures/events.jsonl", JSONL.encode()) == []
+
+
+@pytest.mark.parametrize(
+    "token", ["gh" + "r_" + "a1B2" * 9, "h" + "f_" + "a1B2" * 9], ids=["refresh", "hugging-face"]
+)
+def test_more_token_shapes_are_flagged(token: str) -> None:
+    assert check_file("docs/a.md", token.encode())
+
+
+@pytest.mark.parametrize("path", [".envrc", "sub/local.env"])
+def test_more_env_files_are_flagged(path: str) -> None:
+    assert check_file(path, b"x\n") == [f"{path}: tracked environment file"]
+
+
+def test_sk_inside_a_word_is_not_a_key() -> None:
+    assert check_file("docs/a.md", b"see risk-assessment-of-the-pinned-upstream\n") == []
+    for before in ("=", '"', "\\n"):
+        assert check_file("docs/a.md", f"k{before}{KEYS['openai']}".encode()), before
