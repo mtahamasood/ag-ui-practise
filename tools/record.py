@@ -25,7 +25,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
 from types import FrameType
-from typing import IO, Any, NoReturn
+from typing import IO, Any
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = Path("tests", "fixtures", "runs")
@@ -91,6 +91,28 @@ class Output:
         self._thread.join(SHUTDOWN)
 
 
+_holding = False
+_pending: list[int] = []
+
+
+@contextmanager
+def held() -> Iterator[None]:
+    """Keep an interrupt until the block ends, so that what the block starts gets cleaned up.
+
+    A signal mask would do the same, but a child inherits it and could not be terminated.
+    """
+    global _holding
+    _holding = True
+    try:
+        yield
+    finally:
+        _holding = False
+        if _pending:
+            signum = _pending[0]
+            _pending.clear()
+            raise Interrupted(signum)
+
+
 def stop(process: subprocess.Popen[bytes]) -> None:
     """Ask a child we started to exit, and kill it if it does not."""
     process.terminate()
@@ -115,25 +137,26 @@ def child(
     that is None, is merged into standard output.
     """
     sink = errors.open("ab") if errors else None
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=ROOT,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=sink if sink else subprocess.STDOUT,
-        )
-    finally:
-        if sink:
-            sink.close()
+    process: subprocess.Popen[bytes] | None = None
     output: Output | None = None
     try:
+        with held():
+            process = subprocess.Popen(
+                command,
+                cwd=ROOT,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=sink if sink else subprocess.STDOUT,
+            )
         assert process.stdout is not None
         output = Output(process.stdout, ready, log)
         yield output.wait_ready()
     finally:
-        stop(process)
+        if sink:
+            sink.close()
+        if process:
+            stop(process)
         if output:
             output.close()
 
@@ -152,8 +175,10 @@ def subject(root: Path, log: Path) -> Iterator[Path]:
     uvicorn = root / ".venv-subject" / "bin" / "uvicorn"
     if not uvicorn.is_file():
         raise RecordError(".venv-subject is missing; run scripts/bootstrap.sh")
-    private = Path(tempfile.mkdtemp(prefix="agui-"))
+    private: Path | None = None
     try:
+        with held():
+            private = Path(tempfile.mkdtemp(prefix="agui-"))
         sock = private / "subject.sock"
         if len(os.fsencode(sock)) > SOCKET_PATH_LIMIT:
             raise RecordError("TMPDIR is too long for a Unix socket; set it to a shorter one")
@@ -170,7 +195,8 @@ def subject(root: Path, log: Path) -> Iterator[Path]:
                 raise RecordError(f"the subject server did not start (see {shown(log, root)})")
             yield sock
     finally:
-        shutil.rmtree(private, ignore_errors=True)
+        if private:
+            shutil.rmtree(private, ignore_errors=True)
 
 
 def pin() -> str | None:
@@ -204,10 +230,10 @@ def tap(sock: Path, run_dir: Path, cut_after: int | None) -> Iterator[int]:
         yield int(ready[1])
 
 
-def post(port: int, run: Run) -> None:
-    """Send one run and read the whole reply; the tap records it.
+def post(port: int, run: Run) -> bool:
+    """Send one run and read the whole reply; the tap records it. False if the reply stopped early.
 
-    Any HTTP status is a recorded run, and so is a stream that stops early (a cut).
+    Any HTTP status is a reply.
     """
     connection = http.client.HTTPConnection("127.0.0.1", port, timeout=REPLY)
     try:
@@ -218,9 +244,23 @@ def post(port: int, run: Run) -> None:
             while response.read(65536):
                 pass
         except (http.client.IncompleteRead, ConnectionError):
-            pass
+            return False
+        return not response.length  # bytes still owed under Content-Length
     finally:
         connection.close()
+
+
+def recorded_kinds(trace: Path) -> set[str]:
+    """The kinds of record in a trace."""
+    return {json.loads(line)["kind"] for line in trace.read_text(encoding="utf-8").splitlines()}
+
+
+def check_header(fixture: str, name: object, value: object) -> None:
+    """Refuse what cannot be sent. No message holds a value: it may be a credential."""
+    if not isinstance(name, str) or not re.fullmatch(r"[A-Za-z0-9!#$%&'*+.^_`|~-]+", name):
+        raise RecordError(f"{fixture}: a header name is not valid")
+    if not isinstance(value, str) or not re.fullmatch(r"[\t\x20-\x7e\x80-\xff]*", value):
+        raise RecordError(f"{fixture}: header '{name}' has a value that cannot be sent")
 
 
 def find_fixture(given: str) -> Path:
@@ -235,13 +275,18 @@ def load_fixture(path: Path) -> list[Run]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
         runs = [Run(r["path"], dict(r["headers"]), r["body"]) for r in data["runs"]]
-    except (OSError, ValueError, KeyError, TypeError) as error:
+    except Exception as error:
+        # The type only: a message can quote the file, and a header can be a credential.
         raise RecordError(
             f'{path.name} is not a fixture ({{"runs": [{{"path", "headers", "body"}}]}}): '
-            f"{type(error).__name__}: {error}"
+            f"{type(error).__name__}"
         ) from None
     if not runs:
         raise RecordError(f"{path.name} has no runs")
+    if len(runs) > 1:
+        raise RecordError(f"{path.name} has {len(runs)} runs; only one is supported until phase 4")
+    for name, value in runs[0].headers.items():
+        check_header(path.name, name, value)
     return runs
 
 
@@ -267,23 +312,36 @@ def record(runs: list[Run], name: str, cut_after: int | None) -> Path:
     run_dir = new_run_dir(name)
     log = run_dir / "stderr.txt"
     see = f"(see {shown(log, ROOT)})"
+    trace = run_dir / "trace.jsonl"
     with subject(ROOT, log) as sock, tap(sock, run_dir, cut_after) as port:
         for run in runs:
             print(f"record: running {run.path}", file=sys.stderr, flush=True)
             try:
-                post(port, run)
-            except (OSError, http.client.HTTPException) as error:
+                complete = post(port, run)
+            except TimeoutError:
+                reason = f"did not answer within {REPLY} s"
+                raise RecordError(f"the subject server {reason} {kept(trace, log)}") from None
+            except Exception as error:
+                # The type only: the message can quote a header's value.
                 reason = type(error).__name__
                 raise RecordError(f"{run.path} got no response: {reason} {see}") from None
-    trace = run_dir / "trace.jsonl"
+            kinds = recorded_kinds(trace)
+            if "no-response" in kinds:
+                raise RecordError(f"the subject server did not answer {kept(trace, log)}")
+            if not complete and "cut" not in kinds:
+                raise RecordError(f"the subject server broke off its reply {kept(trace, log)}")
     if not trace.is_file() or not trace.stat().st_size:
         raise RecordError(f"no trace was written {see}")
     return trace
 
 
+def kept(trace: Path, log: Path) -> str:
+    return f"(see {shown(log, ROOT)}; trace kept: {shown(trace, ROOT)})"
+
+
 def count(text: str) -> int:
     number = int(text)
-    if number < 0:
+    if number < 1:
         raise ValueError(text)
     return number
 
@@ -294,10 +352,13 @@ def run_name(text: str) -> str:
     return text
 
 
-def interrupt(signum: int, frame: FrameType | None) -> NoReturn:
+def interrupt(signum: int, frame: FrameType | None) -> None:
     # One is enough: a second signal must not cut the clean-up short.
     for each in SIGNALS:
         signal.signal(each, signal.SIG_IGN)
+    if _holding:
+        _pending.append(signum)
+        return
     raise Interrupted(signum)
 
 

@@ -227,12 +227,13 @@ def lab_copy(tmp_path: Path) -> Path:
         (copy / rel).parent.mkdir(parents=True, exist_ok=True)
         shutil.copy(ROOT / rel, copy / rel)
     shutil.copytree(ROOT / "tests" / "fixtures" / "runs", copy / "tests" / "fixtures" / "runs")
+    shutil.copytree(ROOT / "tap", copy / "tap", ignore=shutil.ignore_patterns("__pycache__"))
     return copy
 
 
-def record_in(copy: Path, scratch: Path) -> subprocess.CompletedProcess[str]:
+def record_in(copy: Path, scratch: Path, *args: str) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
-        [str(copy / "scripts" / "record.sh"), "hello"],
+        [str(copy / "scripts" / "record.sh"), *(args or ("hello",))],
         env={**os.environ, "TMPDIR": str(scratch)},
         capture_output=True,
         text=True,
@@ -264,3 +265,140 @@ def test_dead_subject_is_one_line_with_its_stderr(tmp_path: Path, scratch: Path)
     assert found, done.stderr
     assert "subject broke" in (copy / found[1]).read_text()
     assert list(scratch.iterdir()) == [], "record.sh left a temporary directory"
+
+
+def fake_subject(copy: Path, body: str) -> None:
+    """A stand-in for .venv-subject's uvicorn, run with the lab's own python."""
+    fake = copy / ".venv-subject" / "bin" / "uvicorn"
+    fake.parent.mkdir(parents=True)
+    fake.write_text(f"#!{sys.executable}\n{body}")
+    fake.chmod(0o755)
+
+
+# Listens on the --uds path, says it is ready, reads one request, sends `REPLY` and exits.
+DIES_ON_REQUEST = """
+import socket, sys
+server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+server.bind(sys.argv[sys.argv.index("--uds") + 1])
+server.listen()
+print("Uvicorn running on the fake", file=sys.stderr, flush=True)
+client, _ = server.accept()
+client.recv(65536)
+client.sendall(REPLY)
+client.close()
+"""
+HALF_A_STREAM = (
+    b"HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\n"
+    b"transfer-encoding: chunked\r\n\r\n9\r\ndata: 1\n\n\r\n"
+)
+
+
+@pytest.mark.parametrize(
+    ("reply", "kind", "says"),
+    [
+        (b"", "no-response", "the subject server did not answer"),
+        (HALF_A_STREAM, "upstream-closed", "the subject server broke off its reply"),
+    ],
+    ids=["before-the-response", "mid-stream"],
+)
+def test_subject_death_fails_and_keeps_the_trace(
+    tmp_path: Path, scratch: Path, reply: bytes, kind: str, says: str
+) -> None:
+    copy = lab_copy(tmp_path)
+    fake_subject(copy, f"REPLY = {reply!r}\n{DIES_ON_REQUEST}")
+    done = record_in(copy, scratch)
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stdout == ""
+    lines = done.stderr.splitlines()
+    assert lines[:-1] == ["record: running /agentic_chat"], done.stderr
+    found = re.fullmatch(
+        rf"record: {says} \(see (runs/\S+)/stderr\.txt; trace kept: (runs/\S+)/trace\.jsonl\)",
+        lines[-1],
+    )
+    assert found and found[1] == found[2], done.stderr
+    trace = copy / found[1] / "trace.jsonl"
+    assert kind in [json.loads(line)["kind"] for line in trace.read_text().splitlines()]
+    assert list(scratch.iterdir()) == [], "record.sh left a temporary directory"
+
+
+def write_fixture(path: Path, *headers: dict[str, str]) -> str:
+    runs = [{"path": "/agentic_chat", "headers": each, "body": {}} for each in headers]
+    path.write_text(json.dumps({"runs": runs}))
+    return str(path)
+
+
+SECRET = "hush-" + "credential"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        {"Authorization": f"Bearer {SECRET}\n"},
+        {"Authorization": f"Bearer {SECRET}\u2603"},
+        {f"Authorization: Bearer {SECRET}": "x"},
+    ],
+    ids=["newline", "not-latin-1", "value-in-the-name"],
+)
+def test_bad_header_never_prints_the_credential(
+    tmp_path: Path, scratch: Path, header: dict[str, str]
+) -> None:
+    copy = lab_copy(tmp_path)
+    fake_subject(copy, f"REPLY = b''\n{DIES_ON_REQUEST}")
+    done = record_in(copy, scratch, write_fixture(tmp_path / "bad.json", header))
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert len(done.stderr.splitlines()) == 1 and done.stderr.startswith("record: bad.json"), (
+        done.stderr
+    )
+    assert SECRET not in done.stdout + done.stderr
+    assert not (copy / "runs").exists(), "a run directory was made for a refused fixture"
+
+
+def test_several_runs_are_refused_before_anything_starts(tmp_path: Path, scratch: Path) -> None:
+    copy = lab_copy(tmp_path)
+    done = record_in(copy, scratch, write_fixture(tmp_path / "two.json", {}, {}))
+    assert done.returncode == 1, done.stdout + done.stderr
+    assert done.stderr.splitlines() == [
+        "record: two.json has 2 runs; only one is supported until phase 4"
+    ]
+    assert not (copy / "runs").exists()
+
+
+def test_cut_after_zero_is_a_usage_error(tmp_path: Path, scratch: Path) -> None:
+    done = record_in(lab_copy(tmp_path), scratch, "hello", "--cut-after", "0")
+    assert done.returncode == 2, done.stdout + done.stderr
+    assert "--cut-after" in done.stderr.splitlines()[-1]
+
+
+def test_subject_gets_only_the_allowed_environment(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    key = "sk-" + "not-a-real-key" * 2
+    monkeypatch.setenv("OPENAI_API_KEY", key)
+    copy = lab_copy(tmp_path)
+    fake_subject(
+        copy,
+        "import json, os, signal\n"
+        "print(json.dumps(dict(os.environ)), flush=True)\n"
+        "print('Uvicorn running on the fake', flush=True)\n"
+        "signal.pause()\n",
+    )
+    log = tmp_path / "stderr.txt"
+    with record.subject(copy, log):
+        pass
+    seen = json.loads(log.read_text().splitlines()[0])
+    assert set(seen) == {"PATH", "LANG", "PYTHONDONTWRITEBYTECODE", "PYTHONUNBUFFERED"}
+    assert key not in log.read_text()
+
+
+def test_signal_while_starting_is_deferred() -> None:
+    before = {each: signal.getsignal(each) for each in record.SIGNALS}
+    reached = False
+    try:
+        with pytest.raises(record.Interrupted):
+            with record.held():
+                record.interrupt(signal.SIGTERM, None)
+                reached = True
+    finally:
+        for each, handler in before.items():
+            signal.signal(each, handler)
+    assert reached, "the signal cut the start-up short"
