@@ -33,7 +33,7 @@ gate G5 uv run --frozen python tools/check_citations.py
 gate G6 uv run --frozen python tools/check_no_run_output.py
 gate G7 uv run --frozen python tools/check_exercises.py
 # Phases are listed as they are built; a phase that is only specified names tests not yet written.
-gate G8 uv run --frozen python tools/check_claims.py --phases 00
+gate G8 uv run --frozen python tools/check_claims.py --phases 00,01
 
 echo "gate: total $SECONDS s"
 echo "gate: all green"

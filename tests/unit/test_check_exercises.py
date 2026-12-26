@@ -140,3 +140,30 @@ def test_leaves_no_bytecode_or_cache_in_the_tree(
     before = sorted(tmp_path.rglob("*"))
     check(tmp_path, "stub", monkeypatch, capsys)
     assert sorted(tmp_path.rglob("*")) == before, folder
+
+
+@pytest.mark.parametrize(
+    ("body", "hinted"),
+    [("pass", True), ("open('no-such-schema.json')", False)],
+    ids=["passes", "other-failure"],
+)
+def test_stub_mode_hints_at_turn_mode_only_when_a_test_passes(
+    body: str,
+    hinted: bool,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exercise(tmp_path, "00", STUB, f"def test_x() -> None:\n    {body}\n")
+    code, out = check(tmp_path, "stub", monkeypatch, capsys)
+    assert code == 1
+    assert ("AGUI_LAB_EXERCISES=turn" in out) is hinted, out
+
+
+def test_stub_success_says_the_failures_are_expected_on_main(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exercise(tmp_path, "00", STUB)
+    code, out = check(tmp_path, "stub", monkeypatch, capsys)
+    assert code == 0, out
+    assert "expected on main" in out

@@ -17,7 +17,25 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[2]
 BOOTSTRAP = ROOT / "scripts" / "bootstrap.sh"
-STARTER = "vendor/ag-ui/integrations/server-starter-all-features/python/examples"
+STARTER_IN_SUB = "integrations/server-starter-all-features/python/examples"
+STARTER = f"vendor/ag-ui/{STARTER_IN_SUB}"
+STARTER_LOCK = """
+[[package]]
+name = "local-path"
+source = { directory = "../sdk" }
+
+[[package]]
+name = "local-editable"
+source = { editable = "." }
+
+[[package]]
+name = "compiled-one"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "pure-two"
+source = { registry = "https://pypi.org/simple" }
+"""
 
 
 def script(path: Path, body: str) -> None:
@@ -28,7 +46,7 @@ def script(path: Path, body: str) -> None:
 
 def clean_env() -> dict[str, str]:
     """No GIT_* from a calling hook, no user or system git config, local submodules allowed."""
-    drop = ("GIT_", "UV_PROJECT_ENVIRONMENT", "PYTHONDONTWRITEBYTECODE")
+    drop = ("GIT_", "UV_PROJECT_ENVIRONMENT", "UV_PYTHON", "PYTHONDONTWRITEBYTECODE")
     env = {k: v for k, v in os.environ.items() if not k.startswith(drop)}
     env.update(
         GIT_CONFIG_GLOBAL=os.devnull,
@@ -89,6 +107,8 @@ def lab(tmp_path: Path) -> Lab:
     upstream.mkdir()
     git(upstream, "init", "-q")
     (upstream / "spec.txt").write_text("pinned\n")
+    (upstream / STARTER_IN_SUB).mkdir(parents=True)
+    (upstream / STARTER_IN_SUB / "uv.lock").write_text(STARTER_LOCK)
     commit(upstream, "pinned")
     pin = git(upstream, "rev-parse", "HEAD")
 
@@ -110,6 +130,7 @@ def lab(tmp_path: Path) -> Lab:
     fake = tmp_path / "bin"
     uv_log = tmp_path / "uv.log"
     logged = "$PWD|$*|${UV_PROJECT_ENVIRONMENT:-}|${PYTHONDONTWRITEBYTECODE:-}"
+    logged += "|${UV_PYTHON:-}|${UV_PYTHON_PREFERENCE:-}|${UV_PYTHON_DOWNLOADS:-}"
     script(fake / "uv", f'echo "{logged}" >> "{uv_log}"\n')
     return Lab(clone, pin, fake, uv_log, hook_log)
 
@@ -131,9 +152,20 @@ def test_fresh_clone_succeeds(lab: Lab) -> None:
     sub = lab.clone / "vendor" / "ag-ui"
     assert git(sub, "rev-parse", "HEAD") == lab.pin
     assert git(sub, "rev-parse", "--is-shallow-repository") == "true"
+    checked = subprocess.run(
+        ["python3", "-c", "import sys; print(sys._base_executable)"],
+        env=clean_env(),
+        check=True,
+        capture_output=True,
+        text=True,
+    ).stdout.strip()
+    python = f"{checked}|only-system|never"  # the python3 it checked, and no download
+    # Wheels only for every third-party package, so a missing wheel never starts a compiler.
+    wheels = "--no-build-package=compiled-one --no-build-package=pure-two"
     assert lab.uv_log.read_text().splitlines() == [
-        f"{lab.clone}|sync --frozen||",
-        f"{lab.clone}|sync --frozen --no-dev --project {STARTER}|{lab.clone}/.venv-subject|1",
+        f"{lab.clone}|sync --frozen|||{python}",
+        f"{lab.clone}|sync --frozen --no-dev --project {STARTER} {wheels}"
+        f"|{lab.clone}/.venv-subject|1|{python}",
     ]
     assert lab.hook_log.read_text().splitlines() == ["args=0"]
     assert "scripts/gate.sh" in done.stdout.strip().splitlines()[-1]
@@ -169,7 +201,19 @@ def test_old_python_is_refused(lab: Lab) -> None:
         'if [ "$1" = --version ]; then echo "Python 3.11.9"; exit 0; fi\nexit 1\n',
     )
     done = lab.run()
-    assert_refused(done, lab, "3.12", "Python 3.11.9")
+    assert_refused(done, lab, "3.12 to 3.14", "Python 3.11.9")
+    assert not (lab.clone / "vendor" / "ag-ui" / ".git").exists()
+
+
+def test_python_3_15_is_refused_with_the_reason(lab: Lab) -> None:
+    fake = "import sys; sys.version_info = (3, 15, 0); exec(sys.argv[1])"
+    script(
+        lab.bin / "python3",
+        'if [ "$1" = --version ]; then echo "Python 3.15.0"; exit 0; fi\n'
+        f'exec "{sys.executable}" -c "{fake}" "$2"\n',
+    )
+    done = lab.run()
+    assert_refused(done, lab, "3.12 to 3.14", "Python 3.15.0", "pydantic-core")
     assert not (lab.clone / "vendor" / "ag-ui" / ".git").exists()
 
 
