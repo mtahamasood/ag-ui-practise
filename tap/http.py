@@ -7,9 +7,9 @@ re-chunked, one chunk per read, and every connection is closed after its respons
 
 Recorded: the request (with its body), the response head, the body as read after transfer
 decoding, and how the stream ended: exactly one of `upstream-closed` (the upstream ended it,
-with `clean`
-false if it broke off), `client-closed` (the client hung up first) or `cut`. A 502 the tap makes up because the
-upstream sent no response is recorded as `no-response`, never as a response.
+with `clean` false if it broke off), `client-closed` (the client hung up first) or `cut`.
+A 502 the tap makes up because the upstream sent no response is recorded as `no-response`,
+never as a response.
 Not recorded: the values of credential headers, chunk sizes and trailers, TCP boundaries, and
 SSE events as such (turning chunks into events is the viewer's job).
 
