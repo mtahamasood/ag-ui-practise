@@ -32,7 +32,7 @@ select = ["E", "F", "W", "I", "B", "UP"]
 [tool.mypy]
 python_version = "3.12"
 strict = true
-files = ["tools", "tests", "exercises"]
+files = ["tools", "tests", "exercises", "tap"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/unit"]
