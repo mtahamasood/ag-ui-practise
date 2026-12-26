@@ -32,7 +32,9 @@ Walk through what the run recorded, event by event, in the order it arrived.
 
 ## Read the source
 
-Where the pinned spec, schema or SDK says why. Measure each line number against the checkout:
+Where the pinned spec, schema or SDK says why. Measure each line number against the checkout.
+To show the format itself, write `<root>:<path>:<line>`: the citation check (G5) fails any other
+span that starts with the real root and is not a full citation.
 `vendor:spec/1.0/schema.json:1555` "RunAgentInput"
 
 ## Experiments
