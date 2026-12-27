@@ -310,6 +310,39 @@ def test_upstream_dies_mid_stream(where: Path, reply: Reply) -> None:
     assert records[-1]["clean"] is False, "a broken stream must not look like a clean end"
 
 
+def test_answer_before_the_whole_request_is_kept(where: Path) -> None:
+    """A server may refuse a request without reading all of it. That is still its answer."""
+    finished = threading.Event()
+
+    def refuse_early(listener: socket.socket) -> None:
+        conn, _ = listener.accept()
+        with conn:
+            conn.recv(1024)
+            conn.sendall(b"HTTP/1.1 413 Too Large\r\nContent-Length: 7\r\n\r\ntoo big")
+            conn.shutdown(socket.SHUT_RD)  # the tap's blocked write now fails
+            finished.wait(TIMEOUT)
+
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as listener:
+        listener.bind(str(where / "up.sock"))
+        listener.listen()
+        server = threading.Thread(target=refuse_early, args=(listener,), daemon=True)
+        server.start()
+        tap = Tap(where)
+        try:
+            with tap.connect() as sock:
+                response = send(sock, request(body=b"x" * 4_000_000))
+                assert (response.status, response.read()) == (413, b"too big")
+            records = tap.records()
+        finally:
+            finished.set()
+            server.join(TIMEOUT)
+            if tap.process.poll() is None:
+                tap.process.kill()
+                tap.process.wait(TIMEOUT)
+    assert [r["status"] for r in records if r["kind"] == "response"] == [413]
+    assert "no-response" not in [r["kind"] for r in records]
+
+
 def test_cut_after_leading_bom(where: Path) -> None:
     bom = b"\xef\xbb\xbf"
     reply = says(CHUNKED, chunk(bom[:2]), chunk(bom[2:] + b"".join(EVENTS)), chunk(b""))

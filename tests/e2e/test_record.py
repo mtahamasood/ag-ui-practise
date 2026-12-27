@@ -277,13 +277,19 @@ def fake_subject(copy: Path, body: str) -> None:
 
 # Listens on the --uds path, says it is ready, reads one request, sends `REPLY` and exits.
 DIES_ON_REQUEST = """
-import socket, sys
+import re, socket, sys
 server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
 server.bind(sys.argv[sys.argv.index("--uds") + 1])
 server.listen()
 print("Uvicorn running on the fake", file=sys.stderr, flush=True)
 client, _ = server.accept()
-client.recv(65536)
+data = b""
+while b"\\r\\n\\r\\n" not in data:
+    data += client.recv(65536)
+head, _, body = data.partition(b"\\r\\n\\r\\n")
+wanted = int(re.search(rb"(?i)content-length: *(\\d+)", head)[1])
+while len(body) < wanted:  # hanging up on an unread body would reset the connection
+    body += client.recv(65536)
 client.sendall(REPLY)
 client.close()
 """
