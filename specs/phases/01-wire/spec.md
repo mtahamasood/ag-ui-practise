@@ -1,6 +1,6 @@
 # Phase 1: the wire
 
-Status: spec, approved by the owner 2026-12-27. The build waits for exercise 00 (mission D1).
+Status: closed 2026-12-27 (spec approved by the owner 2026-12-27; exercise 00 waived)
 
 ## Objective
 
@@ -177,7 +177,8 @@ phase 2 build waits for this.
 
 ## Result
 
-Status: built, reviewed and walked 2026-12-27; closing on CI
+Status: closed 2026-12-27, tag `lesson-01`. CI runs: `main` 52028347413, `solutions` 52028298315
+(both green)
 
 - **Build:** four `global-builder` agents on Sonnet in parallel worktrees, then a fifth for the
   lesson, from one interface sheet.
