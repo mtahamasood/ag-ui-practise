@@ -177,7 +177,7 @@ phase 2 build waits for this.
 
 ## Result
 
-Status: closed 2026-12-27, tag `lesson-01`. CI runs: `main` 52028347413, `solutions` 52028298315
+Status: closed 2026-12-27, tag `lesson-01`. CI runs: `main` 52029279163, `solutions` 52029279110
 (both green)
 
 - **Build:** four `global-builder` agents on Sonnet in parallel worktrees, then a fifth for the
