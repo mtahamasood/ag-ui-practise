@@ -232,7 +232,10 @@ class Exchange(http.server.BaseHTTPRequestHandler):
             for name, value in end_to_end(headers):
                 if name.lower() != "expect":  # already answered by this server
                     conn.putheader(name, value)
-            conn.endheaders(body)
+            try:
+                conn.endheaders(body)
+            except BrokenPipeError:
+                pass  # it stopped reading, but may have answered first: getresponse() tells
             assert conn.sock
             watch = threading.Thread(target=self.watch_client, args=(conn.sock,), daemon=True)
             watch.start()

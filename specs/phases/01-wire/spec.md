@@ -187,6 +187,9 @@ Status: closed 2026-12-27, tag `lesson-01`. CI runs: `main` 52028347413, `soluti
   - A malformed credential header in a fixture reached stderr in a traceback.
   - A crashed subject was shown as rejected input.
   - A trace with two runs got a wrong verdict.
+- **Found at the close:** the gate failed once on an intermittent test. The cause was real: the
+  tap discarded an answer that the subject sent before reading the whole request. Fixed, with a
+  test that does not depend on timing.
 - **Learner walk:** `audits/learner-walk-01.md`. The walker could explain all four points of the
   objective, and passed exercise 01.
 - **Gate time:** 72 s on the owner's machine, with other work running.
